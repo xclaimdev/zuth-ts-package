@@ -13,7 +13,7 @@ Use this for People Manager, ampro360, PulseConnect, ZiggyLearn, Orbit, and any 
 
 ## Backend
 
-- [ ] Verify access tokens with `verifyAccessToken` from `@zuth/auth/verify`. Map `ZuthVerifyError` to 401.
+- [ ] Verify every access token with `verifyAccessToken` from `@zuth/auth/verify` (RS256, pinned issuer, `aud` / `azp`). Do not trust `audienceClientId` from the browser. The browser `id_token` decode is not a signature check. Map `ZuthVerifyError` to 401.
 - [ ] Set `issuer` from `ZUTH_ISSUER`. Do not build a JWKS URL from the token `iss`.
 - [ ] `resolveAudience` returns that organization's client id (and the previous id during rotation). A fixed product can return `ZUTH_ALLOWED_AUDIENCES` until it has per-tenant clients.
 - [ ] Scope every query and write by `claims.organizationId`. Do not authorize from `role`, `email`, or the email domain.
@@ -22,7 +22,7 @@ Use this for People Manager, ampro360, PulseConnect, ZiggyLearn, Orbit, and any 
 
 ## Environment
 
-- [ ] `ZUTH_ISSUANCE_KEY` is set on the server. Boot calls `assertIssuanceKey()`. The key is not in the repo, the frontend, or logs.
+- [ ] `ZUTH_ISSUANCE_KEY` is set on the server. Boot calls `assertIssuanceKey()` or `createRouterClient()`. `ZUTH_ENV` is `development` or `test` only on those environments. The issuer is `https` outside those two. The key is not in the repo, the frontend, or logs. `@zuth/auth/router` is not imported by the browser.
 - [ ] `ZUTH_ISSUER` is the issuer for this environment only (dev, uat, prod differ).
 - [ ] `ZUTH_ALLOWED_AUDIENCES` lists the public client ids for this app's platforms. No secrets in the list.
 - [ ] `ZUTH_WEBHOOK_SECRET` is set on the server only, per environment.

@@ -4,7 +4,9 @@
 
 Router sign-in. Products send one public router client. The tenant client id is the access token `aud` after the code exchange.
 
-- `@zuth/auth/router` reads `ZUTH_ISSUANCE_KEY` and posts `POST {issuer}/oauth/login-ticket` with `X-Zuth-Issuance-Key`. The header is sent only to the configured issuer origin, with `redirect: 'error'`. The key is never logged. `assertIssuanceKey()` / `createRouterClient()` fail closed at boot outside development and test when the key is missing or shorter than 32 bytes.
+- `@zuth/auth/router` reads `ZUTH_ISSUANCE_KEY` and posts `POST {issuer}/oauth/login-ticket` with `X-Zuth-Issuance-Key`. The header is sent only to the configured issuer origin, with `redirect: 'error'`. The key is never logged. `assertIssuanceKey()` / `createRouterClient()` fail closed at boot outside development and test when the key is missing or shorter than 32 bytes. Development and test are `ZUTH_ENV` only. `NODE_ENV` is not read. `createRouterClient` refuses a non-https issuer outside those two values. Importing the router entry in a browser throws.
+- `issueLoginTicket` accepts a public IPv4 address and carrier-grade NAT (`100.64.0.0/10`). Loopback, link-local, other private ranges, and IPv6 are refused. `::ffff:` IPv4-mapped addresses are unwrapped.
+- Product APIs verify access tokens with `@zuth/auth/verify`. `audienceClientId` from the browser is not a substitute, and the browser `id_token` decode is not a signature check.
 - Removed `discoverTenant`, `DiscoveryClient`, `createDiscoveredSignIn`, `bindDiscoveredClient`, and `discardSignIn`. Product discover, redeem, start, and callback-client calls are not part of this SDK. See [docs/ROUTER_MIGRATION.md](docs/ROUTER_MIGRATION.md).
 - `startSignIn` takes the router `clientId` and the opaque `loginTicket`.
 - Refresh sends `client_id` equal to the access token `aud`. `Zuth.oauth.refreshToken(refreshToken, accessToken)` and `refreshAccessToken` both do this, and they single-flight one refresh per token in the process.

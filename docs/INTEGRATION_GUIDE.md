@@ -101,7 +101,7 @@ import { assertIssuanceKey, issueLoginTicket } from '@zuth/auth/router';
 import { verifyAccessToken, verifyWebhook } from '@zuth/auth/verify';
 ```
 
-Call `assertIssuanceKey()` while the process is starting. Outside development and test it throws when `ZUTH_ISSUANCE_KEY` is missing.
+Call `assertIssuanceKey()` or `createRouterClient()` while the process is starting. Only `ZUTH_ENV=development` or `ZUTH_ENV=test` may omit `ZUTH_ISSUANCE_KEY` at boot. `NODE_ENV` is not read. `createRouterClient` refuses an issuer that is not `https` outside those two values. Importing `@zuth/auth/router` in a browser throws.
 
 ## Web sign-in
 
@@ -171,6 +171,8 @@ try {
 
 `handleCallback` rejects a missing or unknown state, a state stored for another tenant or router client, an expired transaction, an authorization-response `iss` that is not the pinned issuer, and an `id_token` whose `nonce` or `iss` does not match. `aud` is the tenant client (or the default client) and is returned as `audienceClientId`. It is not required to equal the router client id. When `aud` is a list of more than one value, `azp` must be one of those values. The code exchange sends the router `client_id`. It does not send `client_secret`.
 
+The browser decode of that `id_token` is not a signature check. Product APIs must verify every access token with `verifyAccessToken` from `@zuth/auth/verify`: RS256 only, the issuer pinned to this environment's `ZUTH_ISSUER`, and `aud` / `azp` equal to the tenant client. Do not trust `audienceClientId`, or any other field, that the browser posts to the API.
+
 ### Token storage and refresh
 
 Keep the access token in memory and send it as `Authorization: Bearer`. Access tokens are short-lived. Treat `expiresIn` as a hint and refresh a little before expiry, or refresh once when your API returns 401.
@@ -204,7 +206,7 @@ Router clients are inserted as `RouterClient` rows, not as Applications, and the
 
 ## Backend verification
 
-`verifyAccessToken` checks the token. It does not call `/auth/me`, and it does not accept HS256.
+Product APIs verify every access token with `verifyAccessToken` from `@zuth/auth/verify`. The check is RS256 only, the issuer is pinned, and `aud` / `azp` must be the tenant client. `audienceClientId` from the browser is not that check. `verifyAccessToken` does not call `/auth/me`, and it does not accept HS256.
 
 Rules the SDK enforces:
 

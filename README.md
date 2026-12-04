@@ -206,7 +206,7 @@ try {
 
 The full adoption steps are in [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md). Moving off discover, redeem, start, and callback-client is [docs/ROUTER_MIGRATION.md](docs/ROUTER_MIGRATION.md). Inserting the router row is [docs/ZUTH_MANAGER.md](docs/ZUTH_MANAGER.md).
 
-The browser sends one public router client id plus a `loginTicket` from the product backend. It does not call discover. After the code exchange, `audienceClientId` is the access token `aud`. Refresh sends that value as `client_id`.
+The browser sends one public router client id plus a `loginTicket` from the product backend. It does not call discover. After the code exchange, `audienceClientId` is the access token `aud`. Refresh sends that value as `client_id`. The API still verifies the access token with `@zuth/auth/verify` (RS256, pinned issuer, `aud` / `azp`). It does not trust `audienceClientId` from the browser, and the browser `id_token` decode is not a signature check.
 
 ### Web
 
