@@ -6,7 +6,7 @@ We actively support the following versions with security updates:
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.x.x   | :white_check_mark: |
+| 2.x.x   | :white_check_mark: |
 
 ## Security Best Practices
 
@@ -16,6 +16,7 @@ We actively support the following versions with security updates:
 
 - ✅ **Recommended**: Access token in memory. Refresh token in an HttpOnly, Secure, SameSite cookie set by your API.
 - ❌ **Never**: Access tokens or refresh tokens in `localStorage`. The root `Zuth` client is legacy and must not be given a client secret in a browser.
+- ❌ **Never**: Log `ZUTH_ISSUANCE_KEY` or send `X-Zuth-Issuance-Key` to any host other than the configured Zuth issuer. The router client calls `redirect: 'error'` so a redirect cannot carry the key elsewhere.
 
 ### 2. Client Secrets
 

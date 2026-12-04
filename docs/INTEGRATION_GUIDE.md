@@ -1,13 +1,15 @@
 # Integrating tenant-aware Zuth
 
-This is the doc a product team follows to adopt `@zuth/auth` 1.1.0. It covers People Manager, ampro360, PulseConnect, ZiggyLearn, Orbit, and any later Xclaim app.
+This is the doc a product team follows to adopt `@zuth/auth` 2.0.0. It covers People Manager, ampro360, PulseConnect, ZiggyLearn, Orbit, and any later Xclaim app.
 
-Use `@zuth/auth/tenant` in the browser (and in React Native). Use `@zuth/auth/verify` on the server. The root `@zuth/auth` class is unchanged and is only for the older password, MFA, and session calls.
+Use `@zuth/auth/tenant` in the browser (and in React Native). Use `@zuth/auth/verify` on the server for token and webhook checks. Use `@zuth/auth/router` on the server to issue a login ticket. The root `@zuth/auth` class is unchanged and is only for the older password, MFA, and session calls.
 
 Related docs:
 
 - [MIGRATION_CHECKLIST.md](MIGRATION_CHECKLIST.md) is the short per-product list.
-- [DISCOVERY_CONTRACT.md](DISCOVERY_CONTRACT.md) is the HTTP contract for iOS and Android.
+- [ROUTER_MIGRATION.md](ROUTER_MIGRATION.md) replaces discover, redeem, start, and callback-client.
+- [ZUTH_MANAGER.md](ZUTH_MANAGER.md) is the Zuth Manager note for `RouterClient` rows.
+- [DISCOVERY_CONTRACT.md](DISCOVERY_CONTRACT.md) records that the 1.1.0 discover contract is removed.
 
 ## Prerequisites
 
@@ -15,10 +17,11 @@ Ask the Zuth admin for the following before you write code. Collect them per env
 
 | Ask for | What you do with it |
 | --- | --- |
-| A public PKCE client per product and per platform (web, iOS, Android) | This is `clientId`. There is no client secret. |
-| Exact redirect URIs | Include the dev localhost callback, the uat and prod web callbacks, and mobile app links. |
-| Issuer URL for dev, uat, and prod | Becomes `ZUTH_ISSUER`. JWKS is always `{issuer}/oauth/jwks`. |
-| Allowed audiences | The client ids that may appear in `aud`. Becomes `ZUTH_ALLOWED_AUDIENCES`, or your per-tenant client table. |
+| The public router client id for this product and environment | `clientId` on every authorize and code exchange. There is no client secret. |
+| Exact redirect URIs registered on that router client | The callback you send to `issueLoginTicket` and to the browser. |
+| Issuance key | Server-only `ZUTH_ISSUANCE_KEY`. At least 32 bytes. Never log it. Zuth stores the SHA-256. |
+| Issuer URL for dev, uat, and prod | Becomes `ZUTH_ISSUER`. JWKS is always `{issuer}/oauth/jwks`. The issuance key is sent only to this origin. |
+| Allowed audiences | The tenant client ids that may appear in `aud` after exchange. An empty resolver result rejects the token. |
 | Webhook signing secret, if this product receives Zuth events | Server-only. One secret per environment. |
 
 Placeholder values, safe to copy into a sample env file:
@@ -44,7 +47,7 @@ Each environment has its own issuer and its own clients. A dev token must not ve
 
 ## Install
 
-The package is version 1.1.0 and is not on npm yet. `prepare` builds it, so a git install compiles the SDK.
+The package is version 2.0.0 and is not on npm yet. `prepare` builds it, so a git install compiles the SDK.
 
 From the development branch, after this change is merged:
 
@@ -76,89 +79,69 @@ npm ci
 npm pack
 ```
 
-That writes `zuth-auth-1.1.0.tgz`. In the product repo:
+That writes `zuth-auth-2.0.0.tgz`. In the product repo:
 
 ```bash
-npm install ../zuth-ts-package/zuth-auth-1.1.0.tgz
+npm install ../zuth-ts-package/zuth-auth-2.0.0.tgz
 ```
 
 After the npm publish:
 
 ```bash
-npm install @zuth/auth@1.1.0
+npm install @zuth/auth@2.0.0
 ```
 
 TypeScript should resolve the subpaths. `moduleResolution` of `bundler` or `node16` uses the `exports` map. Older `node` resolution uses `typesVersions`, which this package also sets.
 
-Import the server entry only from backend code. `@zuth/auth/verify` uses Node `crypto`.
+Import `@zuth/auth/verify` and `@zuth/auth/router` only from backend code. `@zuth/auth/verify` uses Node `crypto`. The router entry reads `ZUTH_ISSUANCE_KEY`.
 
 ```typescript
-import { discoverTenant, handleCallback, redirectToSignIn } from '@zuth/auth/tenant';
+import { handleCallback, redirectToSignIn } from '@zuth/auth/tenant';
+import { assertIssuanceKey, issueLoginTicket } from '@zuth/auth/router';
 import { verifyAccessToken, verifyWebhook } from '@zuth/auth/verify';
 ```
 
+Call `assertIssuanceKey()` while the process is starting. Outside development and test it throws when `ZUTH_ISSUANCE_KEY` is missing.
+
 ## Web sign-in
 
-The browser never holds a client secret. Discovery does not return a client id, a matched flag, or auth methods. A hit and a miss are both HTTP 200 with the same two fields: an opaque `loginTicket` and a `startUrl` on your own origin. Navigate there either way. Your server redirects to Zuth. Do not branch the UI on the discover body.
+The browser never holds a client secret or the issuance key. It does not call discover, redeem, start, or callback-client. Those routes told a caller whether an email had a tenant client. The product backend asks Zuth for a login ticket. The browser sends the public router client id and that ticket.
 
-`issuer` is this environment's `ZUTH_ISSUER`. Authorize and token URLs must use that origin. The SDK rejects any other origin, including a hard-coded production host from a dev build.
-
-When the page already knows its public client id (a workspace install, not a value parsed from discovery), start PKCE directly:
+`issuer` is this environment's `ZUTH_ISSUER`. Authorize, token, and login-ticket URLs must use that origin. The SDK rejects any other origin, including a hard-coded production host from a dev build. The issuance key header is not attached to any other origin, and the login-ticket request uses `redirect: 'error'`.
 
 ```typescript
+import { issueLoginTicket } from '@zuth/auth/router';
 import { redirectToSignIn } from '@zuth/auth/tenant';
 
 const issuer = 'https://zuth-dev.example';
-const tenantKey = slug;
-sessionStorage.setItem('zuth.expected', JSON.stringify({ tenantKey, clientId }));
+const routerClientId = process.env.ZUTH_ROUTER_CLIENT_ID!;
 
+// Server, after the browser has created the S256 challenge, state, and nonce.
+const { ticket } = await issueLoginTicket(
+  { issuer, clientId: routerClientId },
+  {
+    redirectUri: 'https://app.example/auth/callback',
+    loginHint: email,
+    codeChallenge,
+    endUserIp: '203.0.113.10',
+    state,
+    nonce,
+  },
+);
+
+// Browser. clientId is the router client, not a tenant client.
 await redirectToSignIn({
-  tenantKey,
-  clientId,
+  tenantKey: slug ?? 'email',
+  clientId: routerClientId,
+  loginTicket: ticket,
   issuer,
   redirectUri: `${location.origin}/auth/callback`,
   authorizeUrl: `${issuer}/oauth/authorize`,
   tokenUrl: `${issuer}/oauth/token`,
-  loginHint: email,
 });
 ```
 
-Email-first sign-in, where the browser must not learn the client id from discovery:
-
-```typescript
-import { bindDiscoveredClient, discoverTenant } from '@zuth/auth/tenant';
-
-const issuer = 'https://zuth-dev.example';
-const tenantKey = 'email';
-sessionStorage.setItem('zuth.expected', JSON.stringify({ tenantKey }));
-
-const discovery = await discoverTenant(
-  { email }, // or { slug } or { inviteToken } — send exactly one
-  {
-    discoverUrl: 'https://your-api.example/api/v1/public/auth/discover',
-    signIn: {
-      tenantKey,
-      issuer,
-      redirectUri: `${location.origin}/auth/callback`,
-    },
-  },
-);
-location.assign(discovery.startUrl);
-```
-
-`signIn` stores the PKCE verifier, `state`, and `nonce`, and sends the challenge with the discover request. The result is still only `{ loginTicket, startUrl }`. On your start page, the server knows the client id. Bind it there and then go to Zuth:
-
-```typescript
-const state = new URL(location.href).searchParams.get('state') ?? '';
-const authorizeUrl = await bindDiscoveredClient({
-  state,
-  clientId, // from your server session, not from the discover JSON
-  authorizeUrl: `${issuer}/oauth/authorize`,
-});
-location.assign(authorizeUrl);
-```
-
-The challenge method is S256. The sign-in transaction expires after 10 minutes. Save the tenant before you leave the page. The callback must pass that same tenant and client id. Do not take them from the `state` query parameter.
+The challenge method is S256. The sign-in transaction expires after 10 minutes. Save the tenant key and the router client id before you leave the page. The callback must pass those same values. Do not take them from the `state` query parameter. Do not put the email on the authorize URL. The ticket already carries it.
 
 Callback route:
 
@@ -186,7 +169,7 @@ try {
 }
 ```
 
-`handleCallback` rejects a missing or unknown state, a state stored for another tenant or client, an expired transaction, an authorization-response `iss` that is not the pinned issuer, and an `id_token` whose `nonce`, `iss`, or `aud` does not match. When `aud` is a list of more than one value, `azp` must be the tenant client. The token request is `application/x-www-form-urlencoded` with `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, and `code_verifier`. It does not send `client_secret`.
+`handleCallback` rejects a missing or unknown state, a state stored for another tenant or router client, an expired transaction, an authorization-response `iss` that is not the pinned issuer, and an `id_token` whose `nonce` or `iss` does not match. `aud` is the tenant client (or the default client) and is returned as `audienceClientId`. It is not required to equal the router client id. When `aud` is a list of more than one value, `azp` must be one of those values. The code exchange sends the router `client_id`. It does not send `client_secret`.
 
 ### Token storage and refresh
 
@@ -198,30 +181,26 @@ Prefer letting your API set an HttpOnly, Secure, SameSite cookie after the callb
 - Refresh token: do not use `localStorage`. Prefer `sessionStorage` only when there is no backend cookie.
 - Clear both on sign-out.
 
-Refresh against the same token URL, still as a public client:
+Refresh against the same token URL, still as a public client. `client_id` is the access token `aud`, not the router client id. `refreshAccessToken` does that and single-flights the call in this process. Two tabs that refresh the same token anyway revoke the whole family. Store the new refresh token every time.
 
 ```typescript
-async function refreshAccessToken(refreshToken: string, clientId: string, tokenUrl: string) {
-  const body = new URLSearchParams({
-    grant_type: 'refresh_token',
-    refresh_token: refreshToken,
-    client_id: clientId,
-  });
-  const response = await fetch(tokenUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-    body,
-  });
-  if (!response.ok) {
-    throw new Error('refresh failed');
-  }
-  return response.json() as Promise<{ access_token: string; refresh_token?: string; expires_in?: number }>;
-}
+import { refreshAccessToken } from '@zuth/auth/tenant';
+
+const next = await refreshAccessToken({
+  refreshToken,
+  accessToken,
+  issuer,
+  tokenUrl: `${issuer}/oauth/token`,
+});
 ```
 
-Do not add `client_secret`. A refresh token is bound to the client id. Disabling or rotating that client signs the device out. The new access token is still untrusted in the browser. Your API runs `verifyAccessToken` on every request.
+Do not add `client_secret`. A wrong `client_id` does not rotate the token. The new access token is still untrusted in the browser. Your API runs `verifyAccessToken` on every request. The root client does the same aud check: `zuth.oauth.refreshToken(refreshToken, accessToken)`.
 
 The root `Zuth` class can still call password login and MFA. New multi-tenant sign-in does not go through that class.
+
+## Zuth Manager
+
+Router clients are inserted as `RouterClient` rows, not as Applications, and they have no client secret. The issuance key lives only in the product's `ZUTH_ISSUANCE_KEY`. Zuth stores the SHA-256. The columns, the rotation steps, and which dev redirect URLs are already committed are in [ZUTH_MANAGER.md](ZUTH_MANAGER.md).
 
 ## Backend verification
 
@@ -480,14 +459,14 @@ Do not:
 - Trust `role` or any other claim as authority to act in a different organization. Your membership tables decide authorization inside the token's organization.
 - Call `/auth/me`, or any URL taken from the token, to decide the token is real.
 - Derive the JWKS host from the token `iss`.
-- Show a different discovery error for an unknown domain than for a known one, and do not return tenant names from discovery.
+- Call product discover, redeem, start, or callback-client to learn a tenant client id.
 - Turn a long clock skew into a way to accept expired tokens. The SDK caps skew at 300 seconds. Leave the default at 30.
 
 ## Mobile
 
-iOS and Android do not use this npm package. They call the same discover endpoint and the same PKCE steps. Follow [DISCOVERY_CONTRACT.md](DISCOVERY_CONTRACT.md): one of `email`, `slug`, or `inviteToken`; the same `{ loginTicket, startUrl }` response for a hit and a miss; S256; `state` and `nonce` bound to the tenant and client; token exchange with `code_verifier` and no secret.
+iOS and Android do not use this npm package. They use the same router client id, PKCE S256, and the login ticket the product backend issued. They do not call a product discover URL. See [DISCOVERY_CONTRACT.md](DISCOVERY_CONTRACT.md) and [ROUTER_MIGRATION.md](ROUTER_MIGRATION.md).
 
-Register each app's https app link (prefer that over a custom scheme) on every tenant client. A refresh token from the old shared client will not work after the client id changes, so plan one re-sign-in. The API's allowed audience list must include the mobile client ids, or the per-tenant client those apps now use.
+Register each app's https app link (prefer that over a custom scheme) on the router client for that environment. A refresh token is bound to the tenant `aud`. Refresh sends that `aud` as `client_id`. Plan one re-sign-in when a session still holds a token from the old shared client.
 
 ## Migrating from the old SDK
 
@@ -503,7 +482,7 @@ Remove these patterns:
 
 | Old | Replacement |
 | --- | --- |
-| One `VITE_ZUTH_CLIENT_ID` for every tenant | `discoverTenant` returns a ticket and a same-origin start URL. The server chooses the client. |
+| One `VITE_ZUTH_CLIENT_ID` for every tenant, or discover/callback-client | The public value is the router client id. `issueLoginTicket` runs on the server. `aud` after exchange is the tenant client. |
 | `client_secret` in the browser or mobile app | Public PKCE. Delete the secret from the client. |
 | HS256 with `ZUTH_JWT_SECRET` or `JWT_SECRET` | `verifyAccessToken`. `algorithm_rejected` is the expected result for an HS256 token. |
 | Trusting a token because `GET /auth/me` returned 200 | Verify the JWT. `/auth/me` can still load a profile after the token is verified. It is not the check. |

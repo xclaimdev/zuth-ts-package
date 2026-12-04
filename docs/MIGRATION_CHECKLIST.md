@@ -5,11 +5,11 @@ Use this for People Manager, ampro360, PulseConnect, ZiggyLearn, Orbit, and any 
 ## Frontend
 
 - [ ] Remove the client secret from the web app, mobile app, and every `VITE_` / `NEXT_PUBLIC_` / bundled env var.
-- [ ] Replace the single global client id with `discoverTenant`. The response is only `loginTicket` and `startUrl`. Do not branch on a client id, a matched flag, or auth methods.
-- [ ] Start sign-in with `redirectToSignIn` or `startSignIn` when the page already knows its public client id. Pass `issuer`. Authorize and token URLs must be on that origin.
-- [ ] Save `tenantKey` and `clientId` before the redirect. The callback passes those values into `handleCallback`. It does not read the tenant out of the `state` parameter.
+- [ ] Stop calling product discover, redeem, start, and callback-client. The public client id is the router client id for this environment.
+- [ ] Start sign-in with `redirectToSignIn` or `startSignIn`. Pass `issuer`, the router `clientId`, and the `loginTicket` from the server. Authorize and token URLs must be on that origin.
+- [ ] Save `tenantKey` and the router `clientId` before the redirect. The callback passes those values into `handleCallback`. It does not read the tenant out of the `state` parameter.
 - [ ] Keep the access token in memory, or in a session cookie your API sets. Do not put a refresh token in `localStorage`.
-- [ ] On refresh, call the token endpoint as a public client (`grant_type=refresh_token`, `client_id`, no secret), then keep using the API. The API still verifies every access token.
+- [ ] On refresh, call `refreshAccessToken` (or `oauth.refreshToken(refreshToken, accessToken)`). `client_id` is the access token `aud`. No secret. The API still verifies every access token.
 
 ## Backend
 
@@ -22,7 +22,8 @@ Use this for People Manager, ampro360, PulseConnect, ZiggyLearn, Orbit, and any 
 
 ## Environment
 
-- [ ] `ZUTH_ISSUER` is the placeholder or real issuer for this environment only (dev, uat, prod differ).
+- [ ] `ZUTH_ISSUANCE_KEY` is set on the server. Boot calls `assertIssuanceKey()`. The key is not in the repo, the frontend, or logs.
+- [ ] `ZUTH_ISSUER` is the issuer for this environment only (dev, uat, prod differ).
 - [ ] `ZUTH_ALLOWED_AUDIENCES` lists the public client ids for this app's platforms. No secrets in the list.
 - [ ] `ZUTH_WEBHOOK_SECRET` is set on the server only, per environment.
 - [ ] Redirect URIs for this environment are registered on the Zuth client, including localhost for dev.
@@ -32,7 +33,7 @@ Use this for People Manager, ampro360, PulseConnect, ZiggyLearn, Orbit, and any 
 
 - [ ] A member of a known organization can sign in on dev and call a guarded route.
 - [ ] A user in two organizations, opening each workspace URL, gets a token whose `aud` and `organizationId` match that workspace. Tenant A's token is 401 on tenant B's data.
-- [ ] An email at a domain that is not a customer gets the same discovery JSON as a hit (`loginTicket` and `startUrl` only) and does not see another customer's name or client id.
+- [ ] A known tenant address and an unknown address both receive a login ticket and the same sign-in page. Neither response contains another customer's client id.
 - [ ] A token with a foreign `iss`, the wrong `aud`, `alg` `HS256` or `none`, or no `organizationId` is 401, and the API does not call the foreign host.
 - [ ] An expired token is 401. A refresh returns a new access token that still passes the check.
 - [ ] A signed `user.deactivated` webhook suspends the user. A replay of the same `zuth-v1` delivery is rejected. A bad signature is rejected and does not change data.

@@ -1,6 +1,6 @@
 {
   "name": "@zuth/auth",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "Official TypeScript SDK for Zuth Authentication - Easy integration for secure authentication, OAuth, OIDC, and MFA",
   "main": "dist/index.js",
   "module": "dist/index.esm.js",
@@ -20,12 +20,18 @@
       "types": "./dist/verify/index.d.ts",
       "import": "./dist/verify/index.esm.js",
       "require": "./dist/verify/index.js"
+    },
+    "./router": {
+      "types": "./dist/router/index.d.ts",
+      "import": "./dist/router/index.esm.js",
+      "require": "./dist/router/index.js"
     }
   },
   "typesVersions": {
     "*": {
       "tenant": ["dist/tenant/index.d.ts"],
-      "verify": ["dist/verify/index.d.ts"]
+      "verify": ["dist/verify/index.d.ts"],
+      "router": ["dist/router/index.d.ts"]
     }
   },
   "files": [
@@ -35,6 +41,8 @@
     "docs/DISCOVERY_CONTRACT.md",
     "docs/INTEGRATION_GUIDE.md",
     "docs/MIGRATION_CHECKLIST.md",
+    "docs/ROUTER_MIGRATION.md",
+    "docs/ZUTH_MANAGER.md",
     "CHANGELOG.md"
   ],
   "scripts": {

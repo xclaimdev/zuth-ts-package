@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.0
+
+Router sign-in. Products send one public router client. The tenant client id is the access token `aud` after the code exchange.
+
+- `@zuth/auth/router` reads `ZUTH_ISSUANCE_KEY` and posts `POST {issuer}/oauth/login-ticket` with `X-Zuth-Issuance-Key`. The header is sent only to the configured issuer origin, with `redirect: 'error'`. The key is never logged. `assertIssuanceKey()` / `createRouterClient()` fail closed at boot outside development and test when the key is missing or shorter than 32 bytes.
+- Removed `discoverTenant`, `DiscoveryClient`, `createDiscoveredSignIn`, `bindDiscoveredClient`, and `discardSignIn`. Product discover, redeem, start, and callback-client calls are not part of this SDK. See [docs/ROUTER_MIGRATION.md](docs/ROUTER_MIGRATION.md).
+- `startSignIn` takes the router `clientId` and the opaque `loginTicket`.
+- Refresh sends `client_id` equal to the access token `aud`. `Zuth.oauth.refreshToken(refreshToken, accessToken)` and `refreshAccessToken` both do this, and they single-flight one refresh per token in the process.
+- [docs/ZUTH_MANAGER.md](docs/ZUTH_MANAGER.md) is the note for inserting `RouterClient` rows.
+
 ## 1.1.0
 
 Tenant-aware sign-in for every Xclaim product. The root `@zuth/auth` API is unchanged. The root client is the legacy password and MFA helper. New sign-in uses the subpath exports.

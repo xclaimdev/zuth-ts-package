@@ -1,4 +1,5 @@
-import { decodeJwtPart, randomUrlSafeString, sha256Base64Url } from '../internal/encoding';
+import { decodeJwtPart, randomUrlSafeString } from '../internal/encoding';
+import { selectAudience } from '../internal/refresh-grant';
 import { timingSafeEqualString } from '../internal/timing';
 import { assertFetchableUrl, assertRedirectUri, assertSameIssuerOrigin, canonicalIssuer } from '../internal/url';
 import { ZuthTenantError } from './errors';
@@ -13,7 +14,10 @@ const MAX_TOKEN_CHARS = 32_768;
 export interface StartSignInParams {
   /** Value the callback will require. Use the workspace slug the person opened, not a value from discovery. */
   tenantKey: string;
+  /** Public router client id. The same value for every organization in this product. */
   clientId: string;
+  /** Opaque ticket from `issueLoginTicket`. Not a tenant client id. */
+  loginTicket: string;
   /** Pinned issuer for this environment. Authorize and token URLs must use this origin. */
   issuer: string;
   redirectUri: string;
@@ -21,7 +25,6 @@ export interface StartSignInParams {
   /** Token endpoint used later by handleCallback. Stored with the transaction; not a secret. */
   tokenUrl: string;
   scope?: string;
-  loginHint?: string;
   storage?: TenantAuthStorage;
   now?: () => number;
 }
@@ -58,7 +61,10 @@ export interface TenantTokenSet {
   refreshToken?: string;
   idToken?: string;
   scope?: string;
+  /** Router client id sent on the code exchange. */
   clientId: string;
+  /** Access-token `aud`. Refresh sends this as `client_id`. */
+  audienceClientId?: string;
   tenantKey: string;
   nonceVerified: boolean;
 }
@@ -67,7 +73,7 @@ interface SignInTransaction {
   state: string;
   nonce: string;
   codeVerifier: string;
-  /** Empty until `bindDiscoveredClient` runs for a discovery-started sign-in. */
+  /** Router client id sent to the token endpoint. */
   clientId: string;
   tenantKey: string;
   redirectUri: string;
@@ -96,13 +102,16 @@ function urlError(error: unknown): ZuthTenantError {
 }
 
 /**
- * Start a public PKCE (S256) authorization against one tenant client.
- * state, nonce, and the code verifier are stored bound to tenantKey and clientId.
+ * Start a public PKCE (S256) authorization against the product's router client.
+ * `loginTicket` comes from the product backend (`issueLoginTicket`). The browser
+ * does not call discover, redeem, start, or callback-client.
+ * state, nonce, and the code verifier are stored bound to tenantKey and the router client id.
  * No client secret is accepted or sent.
  */
 export async function startSignIn(params: StartSignInParams): Promise<StartSignInResult> {
   const tenantKey = requireIdentifier(params.tenantKey, 'tenantKey');
   const clientId = requireIdentifier(params.clientId, 'clientId');
+  const loginTicket = requireIdentifier(params.loginTicket, 'loginTicket');
   let issuer: string;
   let redirectUri: string;
   let authorizeUrl: URL;
@@ -145,9 +154,7 @@ export async function startSignIn(params: StartSignInParams): Promise<StartSignI
   authorizeUrl.searchParams.set('nonce', nonce);
   authorizeUrl.searchParams.set('code_challenge', challenge);
   authorizeUrl.searchParams.set('code_challenge_method', method);
-  if (params.loginHint?.trim()) {
-    authorizeUrl.searchParams.set('login_hint', params.loginHint.trim());
-  }
+  authorizeUrl.searchParams.set('login_ticket', loginTicket);
 
   return { url: authorizeUrl.toString(), state, nonce };
 }
@@ -189,16 +196,6 @@ function readTransaction(raw: string | null): SignInTransaction | null {
   } catch {
     return null;
   }
-}
-
-function audienceIncludes(aud: unknown, clientId: string): boolean {
-  if (typeof aud === 'string') {
-    return timingSafeEqualString(aud, clientId);
-  }
-  if (Array.isArray(aud)) {
-    return aud.some((value) => typeof value === 'string' && timingSafeEqualString(value, clientId));
-  }
-  return false;
 }
 
 interface TokenEndpointBody {
@@ -345,6 +342,7 @@ export async function handleCallback(params: HandleCallbackParams): Promise<Tena
 
   const requireNonce = params.requireNonce !== false;
   let nonceVerified = false;
+  let audienceClientId: string | undefined;
   if (typeof payload.id_token === 'string' && payload.id_token.length > 0) {
     if (payload.id_token.length > MAX_TOKEN_CHARS) {
       throw new ZuthTenantError('nonce_mismatch', 'id_token is too large');
@@ -371,14 +369,20 @@ export async function handleCallback(params: HandleCallbackParams): Promise<Tena
     if (tokenIssuer !== transaction.issuer) {
       throw new ZuthTenantError('tenant_mismatch', 'id_token issuer does not match the pinned issuer');
     }
-    if (!audienceIncludes(claims.aud, transaction.clientId)) {
-      throw new ZuthTenantError('tenant_mismatch', 'id_token aud does not match the tenant client');
+    const tenantAudience = selectAudience(claims);
+    if (!tenantAudience) {
+      throw new ZuthTenantError('tenant_mismatch', 'id_token aud is required');
     }
     if (Array.isArray(claims.aud) && claims.aud.length > 1) {
-      if (typeof claims.azp !== 'string' || !timingSafeEqualString(claims.azp, transaction.clientId)) {
+      if (typeof claims.azp !== 'string' || !timingSafeEqualString(claims.azp, tenantAudience)) {
         throw new ZuthTenantError('tenant_mismatch', 'id_token azp does not match the tenant client');
       }
     }
+    const accessAudience = audienceOfToken(payload.access_token);
+    if (accessAudience && !timingSafeEqualString(accessAudience, tenantAudience)) {
+      throw new ZuthTenantError('tenant_mismatch', 'Access token aud does not match the id_token');
+    }
+    audienceClientId = tenantAudience;
     nonceVerified = true;
   } else if (requireNonce) {
     throw new ZuthTenantError('nonce_mismatch', 'id_token is required to check nonce');
@@ -392,102 +396,21 @@ export async function handleCallback(params: HandleCallbackParams): Promise<Tena
     idToken: typeof payload.id_token === 'string' ? payload.id_token : undefined,
     scope: typeof payload.scope === 'string' ? payload.scope : undefined,
     clientId: transaction.clientId,
+    audienceClientId,
     tenantKey: transaction.tenantKey,
     nonceVerified,
   };
 }
 
-export interface DiscoveredSignInParams {
-  tenantKey: string;
-  issuer: string;
-  redirectUri: string;
-  storage?: TenantAuthStorage;
-  now?: () => number;
-}
-
-export interface DiscoveredSignInMaterial {
-  state: string;
-  nonce: string;
-  codeChallenge: string;
-  codeChallengeMethod: 'S256';
-}
-
-/**
- * Store a PKCE transaction before discovery returns. The client id is bound
- * later by `bindDiscoveredClient` on the app's own start page, so the discover
- * response does not need to carry it.
- */
-export async function createDiscoveredSignIn(params: DiscoveredSignInParams): Promise<DiscoveredSignInMaterial> {
-  const tenantKey = requireIdentifier(params.tenantKey, 'tenantKey');
-  let issuer: string;
-  let redirectUri: string;
+function audienceOfToken(token: string): string | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    return null;
+  }
   try {
-    issuer = canonicalIssuer(params.issuer);
-    redirectUri = assertRedirectUri(params.redirectUri);
-  } catch (error) {
-    throw urlError(error);
+    return selectAudience(decodeJwtPart(parts[1]));
+  } catch {
+    return null;
   }
-  const storage = resolveStorage(params.storage);
-  const { verifier, challenge, method } = await createPkcePair();
-  const state = randomUrlSafeString(32);
-  const nonce = randomUrlSafeString(32);
-  const transaction: SignInTransaction = {
-    state,
-    nonce,
-    codeVerifier: verifier,
-    clientId: '',
-    tenantKey,
-    redirectUri,
-    tokenUrl: `${issuer}/oauth/token`,
-    issuer,
-    createdAt: params.now?.() ?? Date.now(),
-  };
-  await storage.set(storageKey(state), JSON.stringify(transaction));
-  return { state, nonce, codeChallenge: challenge, codeChallengeMethod: method };
 }
 
-/**
- * Bind the public client id on the app's start page and return the authorize URL.
- * `authorizeUrl` must be on the issuer origin stored with the transaction.
- */
-export async function discardSignIn(state: string, storage?: TenantAuthStorage): Promise<void> {
-  const storageImpl = resolveStorage(storage);
-  await storageImpl.remove(storageKey(state));
-}
-
-export async function bindDiscoveredClient(params: {
-  state: string;
-  clientId: string;
-  authorizeUrl: string;
-  storage?: TenantAuthStorage;
-}): Promise<string> {
-  const state = requireIdentifier(params.state, 'state');
-  const clientId = requireIdentifier(params.clientId, 'clientId');
-  const storage = resolveStorage(params.storage);
-  const transaction = readTransaction(await storage.get(storageKey(state)));
-  if (!transaction || !timingSafeEqualString(transaction.state, state)) {
-    throw new ZuthTenantError('state_mismatch', 'OAuth state does not match a stored sign-in');
-  }
-  if (transaction.clientId && !timingSafeEqualString(transaction.clientId, clientId)) {
-    throw new ZuthTenantError('tenant_mismatch', 'Sign-in client does not match the stored transaction');
-  }
-  let authorizeUrl: URL;
-  try {
-    authorizeUrl = assertFetchableUrl(params.authorizeUrl, 'authorizeUrl');
-    assertSameIssuerOrigin(authorizeUrl, transaction.issuer, 'authorizeUrl');
-  } catch (error) {
-    throw urlError(error);
-  }
-  transaction.clientId = clientId;
-  await storage.set(storageKey(state), JSON.stringify(transaction));
-  const challenge = await sha256Base64Url(transaction.codeVerifier);
-  authorizeUrl.searchParams.set('client_id', clientId);
-  authorizeUrl.searchParams.set('redirect_uri', transaction.redirectUri);
-  authorizeUrl.searchParams.set('response_type', 'code');
-  authorizeUrl.searchParams.set('scope', DEFAULT_SCOPE);
-  authorizeUrl.searchParams.set('state', transaction.state);
-  authorizeUrl.searchParams.set('nonce', transaction.nonce);
-  authorizeUrl.searchParams.set('code_challenge', challenge);
-  authorizeUrl.searchParams.set('code_challenge_method', 'S256');
-  return authorizeUrl.toString();
-}
