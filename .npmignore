@@ -32,8 +32,9 @@ Thumbs.db
 .env.local
 .env.*.local
 
-# Documentation (keep README and LICENSE)
-docs/
+# Documentation (keep README, the discovery contract, and LICENSE)
+docs/*
+!docs/DISCOVERY_CONTRACT.md
 *.md
 !README.md
 !SECURITY.md

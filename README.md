@@ -198,6 +198,116 @@ try {
 }
 ```
 
+## Multi-tenant sign-in
+
+`@zuth/auth/tenant` is the browser (and React Native / Node) client used by every multi-tenant app. `@zuth/auth/verify` is the server-side token and webhook check. The root `@zuth/auth` export is unchanged.
+
+Discovery hits and misses return the same shape. A miss has `matched: false`, the shared fallback `clientId`, and no tenant name. The request and response fields are specified in [docs/DISCOVERY_CONTRACT.md](docs/DISCOVERY_CONTRACT.md) so iOS and Android can implement the same flow.
+
+### Web
+
+```typescript
+import { discoverTenant, handleCallback, startSignIn } from '@zuth/auth/tenant';
+
+const discovery = await discoverTenant(
+  { email }, // or { slug } or { inviteToken }
+  { discoverUrl: 'https://orbit.example/api/v1/public/auth/discover' },
+);
+
+// Save the tenant before leaving the page. Do not read it back from the OAuth state.
+const tenantKey = slug ?? discovery.clientId;
+sessionStorage.setItem(
+  'zuth.expected',
+  JSON.stringify({ tenantKey, clientId: discovery.clientId }),
+);
+
+const { url } = await startSignIn({
+  tenantKey,
+  clientId: discovery.clientId,
+  redirectUri: `${location.origin}/auth/callback`,
+  authorizeUrl: discovery.authorizeUrl ?? 'https://service.zuthspace.com/oauth/authorize',
+  tokenUrl: discovery.tokenUrl ?? 'https://service.zuthspace.com/oauth/token',
+  loginHint: email,
+});
+location.assign(url);
+```
+
+Callback route. `tenantKey` and `clientId` come from the value saved above, or from the workspace URL. They are not taken from the `state` query parameter.
+
+```typescript
+import { handleCallback } from '@zuth/auth/tenant';
+
+const expected = JSON.parse(sessionStorage.getItem('zuth.expected') ?? '{}');
+const tokens = await handleCallback({
+  callbackUrl: location.href,
+  tenantKey: expected.tenantKey,
+  clientId: expected.clientId,
+});
+// Send tokens.accessToken to your API. The API checks it with @zuth/auth/verify.
+```
+
+`startSignIn` creates an S256 PKCE verifier, `state`, and `nonce`, and stores them bound to that tenant and client id. `handleCallback` rejects a missing state, a state that was stored for a different tenant or client, and an `id_token` nonce that does not match. The token request is a public client: it sends `code_verifier` and does not send a client secret.
+
+### Orbit backend (NestJS guard)
+
+Install the package on the API and import the server entry only. `ZUTH_ISSUER` is the pinned issuer. JWKS is always `{issuer}/oauth/jwks`. The guard asks Orbit which client id belongs to the token's organization.
+
+```typescript
+import {
+  CanActivate,
+  ExecutionContext,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { verifyAccessToken, ZuthVerifyError } from '@zuth/auth/verify';
+
+@Injectable()
+export class ZuthAuthGuard implements CanActivate {
+  constructor(private readonly tenants: { clientIdsFor(organizationId: string): Promise<string[]> }) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest();
+    const header = String(request.headers.authorization ?? '');
+    const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length) : '';
+    if (!token) {
+      throw new UnauthorizedException();
+    }
+    try {
+      request.user = await verifyAccessToken(token, {
+        issuer: process.env.ZUTH_ISSUER!,
+        resolveAudience: async (claims) => this.tenants.clientIdsFor(claims.organizationId),
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof ZuthVerifyError) {
+        throw new UnauthorizedException();
+      }
+      throw error;
+    }
+  }
+}
+```
+
+`resolveAudience` returns the tenant's current client id, plus the previous id while a rotation overlap is open. `aud` must equal one of those ids. Tokens with a foreign `iss`, an `HS256` or `none` algorithm, a missing `organizationId`, or a bad `exp` / `nbf` are rejected. `organizationId` may also be supplied as `tenantId` or `organization.id` when those values agree.
+
+### Zuth webhooks
+
+The default scheme is `zuth-v1`: HMAC-SHA256 over `{timestamp}.{rawBody}`, header `X-Zuth-Signature: v1={hex}`, header `X-Zuth-Timestamp` (unix seconds), 300 second replay window. Pass the raw body bytes. The current zuth-backend sender still uses `X-Webhook-Signature` over the raw body and no timestamp; verify those deliveries with `scheme: 'legacy'`. Header names can be changed when the sender lands.
+
+```typescript
+import { verifyWebhook } from '@zuth/auth/verify';
+
+async function zuthWebhook(rawBody: string, headers: Record<string, string>) {
+  const event = await verifyWebhook(rawBody, headers, {
+    secret: process.env.ZUTH_WEBHOOK_SECRET!,
+    // scheme: 'legacy',
+  });
+  if (event.eventType === 'user.deactivated' || event.eventType === 'membership.removed') {
+    // suspend the membership named in event.data
+  }
+}
+```
+
 ## Configuration
 
 ### Full Configuration Options
@@ -511,6 +621,13 @@ MIT
 - Email: support@zuth.example.com
 
 ## Changelog
+
+### 1.1.0
+
+- `@zuth/auth/tenant`: discovery client, PKCE S256 sign-in, callback checks for state, nonce, and tenant. Public client only.
+- `@zuth/auth/verify`: pinned-issuer RS256 access-token check and Zuth webhook verification.
+- Discovery contract for web, iOS, and Android in `docs/DISCOVERY_CONTRACT.md`.
+- Root `@zuth/auth` exports are unchanged.
 
 ### 1.0.0
 
