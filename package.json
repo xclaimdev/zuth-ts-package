@@ -32,10 +32,14 @@
     "dist",
     "README.md",
     "LICENSE",
-    "docs/DISCOVERY_CONTRACT.md"
+    "docs/DISCOVERY_CONTRACT.md",
+    "docs/INTEGRATION_GUIDE.md",
+    "docs/MIGRATION_CHECKLIST.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsup",
+    "prepare": "npm run build",
     "dev": "tsup --watch",
     "type-check": "tsc --noEmit",
     "lint": "eslint src --ext .ts",

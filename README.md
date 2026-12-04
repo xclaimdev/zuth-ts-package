@@ -14,6 +14,8 @@ Official TypeScript SDK for Zuth Authentication - Easy integration for secure au
 
 ## Installation
 
+Product teams adopting tenant-aware sign-in should follow [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md) and [docs/MIGRATION_CHECKLIST.md](docs/MIGRATION_CHECKLIST.md). The package is not on npm yet. Until it is published, install it from git or from a tarball, as the guide describes.
+
 ```bash
 npm install @zuth/auth
 # or
@@ -201,6 +203,8 @@ try {
 ## Multi-tenant sign-in
 
 `@zuth/auth/tenant` is the browser (and React Native / Node) client used by every multi-tenant app. `@zuth/auth/verify` is the server-side token and webhook check. The root `@zuth/auth` export is unchanged.
+
+The full adoption steps, environment variables, error codes, and webhook behaviour are in [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md). The per-product checklist is [docs/MIGRATION_CHECKLIST.md](docs/MIGRATION_CHECKLIST.md). Mobile apps follow [docs/DISCOVERY_CONTRACT.md](docs/DISCOVERY_CONTRACT.md).
 
 Discovery hits and misses return the same shape. A miss has `matched: false`, the shared fallback `clientId`, and no tenant name. The request and response fields are specified in [docs/DISCOVERY_CONTRACT.md](docs/DISCOVERY_CONTRACT.md) so iOS and Android can implement the same flow.
 
@@ -622,11 +626,13 @@ MIT
 
 ## Changelog
 
+See [CHANGELOG.md](CHANGELOG.md).
+
 ### 1.1.0
 
 - `@zuth/auth/tenant`: discovery client, PKCE S256 sign-in, callback checks for state, nonce, and tenant. Public client only.
 - `@zuth/auth/verify`: pinned-issuer RS256 access-token check and Zuth webhook verification.
-- Discovery contract for web, iOS, and Android in `docs/DISCOVERY_CONTRACT.md`.
+- Consumer docs: [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md), [docs/MIGRATION_CHECKLIST.md](docs/MIGRATION_CHECKLIST.md), and [docs/DISCOVERY_CONTRACT.md](docs/DISCOVERY_CONTRACT.md).
 - Root `@zuth/auth` exports are unchanged.
 
 ### 1.0.0
