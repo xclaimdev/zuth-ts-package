@@ -67,9 +67,11 @@ export function generateOAuthState(): string {
   if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
     crypto.getRandomValues(array);
   } else {
-    // Fallback for Node.js environments
-    const crypto = require('crypto');
-    crypto.randomFillSync(array);
+    // Fallback for Node.js environments that do not expose Web Crypto.
+    // Loaded only on this path so browser bundles are not required to include it.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const nodeCrypto = require('crypto') as typeof import('crypto');
+    nodeCrypto.randomFillSync(array);
   }
   return Array.from(array, byte => byte.toString(16).padStart(2, '0')).join('');
 }

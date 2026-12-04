@@ -1,7 +1,11 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  entry: {
+    index: 'src/index.ts',
+    'tenant/index': 'src/tenant/index.ts',
+    'verify/index': 'src/verify/index.ts',
+  },
   format: ['cjs', 'esm'],
   dts: true,
   splitting: false,
@@ -9,6 +13,11 @@ export default defineConfig({
   clean: true,
   minify: false,
   treeshake: true,
-  external: ['axios'],
+  platform: 'neutral',
+  target: 'es2020',
+  external: ['axios', 'crypto', 'buffer'],
+  outExtension({ format }) {
+    return { js: format === 'esm' ? '.esm.js' : '.js' };
+  },
 });
 
