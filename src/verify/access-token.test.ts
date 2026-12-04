@@ -211,6 +211,118 @@ describe('verifyAccessToken', () => {
     });
   });
 
+  test('serves the last good JWKS after an error and does not replace it with an empty set', async () => {
+    let now = NOW_MS;
+    let mode: 'ok' | 'fail' | 'empty' = 'ok';
+    const calls: string[] = [];
+    const fetchImpl = (async () => {
+      calls.push(mode);
+      if (mode === 'fail') {
+        throw new Error('jwks down');
+      }
+      const keys = mode === 'empty' ? [] : [keyA.jwk];
+      return new Response(JSON.stringify({ keys }), { status: 200 });
+    }) as typeof fetch;
+    const verifyAt = (exp: number) =>
+      verifyAccessToken(signRs256(keyA, claims({ exp })), {
+        issuer: ISSUER,
+        fetch: fetchImpl,
+        now: () => now,
+        jwksCacheTtlMs: 10 * 60 * 1000,
+        jwksStaleIfErrorMs: 60 * 60 * 1000,
+        resolveAudience: () => 'client-xejet',
+      });
+
+    await verifyAt(NOW_SEC + 7200);
+    expect(calls).toEqual(['ok']);
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mode = 'fail';
+    now = NOW_MS + 11 * 60 * 1000;
+    await expect(verifyAt(NOW_SEC + 7200)).resolves.toMatchObject({ clientId: 'client-xejet' });
+
+    mode = 'empty';
+    now = NOW_MS + 12 * 60 * 1000;
+    await expect(verifyAt(NOW_SEC + 7200)).resolves.toMatchObject({ clientId: 'client-xejet' });
+    expect(calls).toEqual(['ok', 'fail', 'empty']);
+
+    mode = 'fail';
+    now = NOW_MS + 61 * 60 * 1000;
+    await expect(verifyAt(NOW_SEC + 86400)).rejects.toMatchObject({ code: 'jwks_unavailable' });
+    warn.mockRestore();
+  });
+
+  test('unknown-kid refetches share one cooldown and one in-flight request', async () => {
+    const calls: string[] = [];
+    const fetchImpl = jwksFetch([keyA.jwk], calls);
+    await verify(signRs256(keyA, claims()), fetchImpl);
+    await expect(verify(signRs256(keyB, claims()), fetchImpl)).rejects.toMatchObject({ code: 'unknown_kid' });
+    const keyC = makeKey('key-c');
+    await expect(verify(signRs256(keyC, claims()), fetchImpl)).rejects.toMatchObject({ code: 'unknown_kid' });
+    expect(calls).toHaveLength(2);
+
+    let started = 0;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    resetJwksCache();
+    const blocked = (async () => {
+      started += 1;
+      await gate;
+      return new Response(JSON.stringify({ keys: [keyA.jwk] }), { status: 200 });
+    }) as typeof fetch;
+    const first = verifyAccessToken(signRs256(keyA, claims()), {
+      issuer: ISSUER,
+      fetch: blocked,
+      now: () => NOW_MS,
+      resolveAudience: () => 'client-xejet',
+    });
+    const second = verifyAccessToken(signRs256(keyA, claims()), {
+      issuer: ISSUER,
+      fetch: blocked,
+      now: () => NOW_MS,
+      resolveAudience: () => 'client-xejet',
+    });
+    await Promise.resolve();
+    expect(started).toBe(1);
+    release();
+    await expect(Promise.all([first, second])).resolves.toHaveLength(2);
+  });
+
+  test('keeps a bounded issuer cache', async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      calls.push(String(url));
+      return new Response(JSON.stringify({ keys: [keyA.jwk] }), { status: 200 });
+    }) as typeof fetch;
+    for (let index = 0; index < 17; index += 1) {
+      const issuer = `https://issuer-${index}.example`;
+      await verifyAccessToken(signRs256(keyA, claims({ iss: issuer })), {
+        issuer,
+        fetch: fetchImpl,
+        now: () => NOW_MS,
+        resolveAudience: () => 'client-xejet',
+      });
+    }
+    const before = calls.length;
+    await verifyAccessToken(signRs256(keyA, claims({ iss: 'https://issuer-0.example' })), {
+      issuer: 'https://issuer-0.example',
+      fetch: fetchImpl,
+      now: () => NOW_MS,
+      resolveAudience: () => 'client-xejet',
+    });
+    expect(calls.length).toBe(before + 1);
+    const cachedAgain = calls.length;
+    await verifyAccessToken(signRs256(keyA, claims({ iss: 'https://issuer-16.example' })), {
+      issuer: 'https://issuer-16.example',
+      fetch: fetchImpl,
+      now: () => NOW_MS,
+      resolveAudience: () => 'client-xejet',
+    });
+    expect(calls.length).toBe(cachedAgain);
+  });
+
   test('rejects a signature from the wrong key', async () => {
     const calls: string[] = [];
     const token = signRs256(keyB, claims());

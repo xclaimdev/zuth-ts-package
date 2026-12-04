@@ -10,8 +10,17 @@ export {
 } from './discover';
 export type { DiscoverInput, DiscoverOptions, DiscoveryResult } from './discover';
 
-export { startSignIn, redirectToSignIn, handleCallback } from './browser';
+export {
+  bindDiscoveredClient,
+  createDiscoveredSignIn,
+  discardSignIn,
+  startSignIn,
+  redirectToSignIn,
+  handleCallback,
+} from './browser';
 export type {
+  DiscoveredSignInMaterial,
+  DiscoveredSignInParams,
   StartSignInParams,
   StartSignInResult,
   HandleCallbackParams,

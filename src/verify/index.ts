@@ -19,14 +19,17 @@ export {
   verifyWebhook,
   signWebhook,
   memoryReplayStore,
+  redisReplayStore,
   resetWebhookReplayCache,
   ZUTH_WEBHOOK_EVENT_TYPES,
+  LEGACY_WEBHOOK_SCHEME_REMOVAL,
 } from './webhook';
 export type {
   SignWebhookOptions,
   SignedWebhookHeaders,
   VerifiedWebhook,
   WebhookHeaderNames,
+  ReplaySetIfAbsent,
   WebhookReplayStore,
   WebhookSchemeName,
   WebhookSchemeOptions,

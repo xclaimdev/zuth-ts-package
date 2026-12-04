@@ -1,4 +1,5 @@
 import { assertFetchableUrl } from '../internal/url';
+import { createDiscoveredSignIn, discardSignIn, DiscoveredSignInParams } from './browser';
 import { ZuthTenantError } from './errors';
 
 /**
@@ -16,43 +17,31 @@ export interface DiscoverOptions {
   discoverUrl: string;
   fetch?: typeof fetch;
   headers?: Record<string, string>;
-  /**
-   * When the response omits `matched`, a clientId equal to this value is treated
-   * as the generic miss (shared fallback client). An explicit `matched: true`
-   * still counts as a hit, so a tenant that is still on the shared client works.
-   */
-  fallbackClientId?: string;
   timeoutMs?: number;
+  /**
+   * Store a PKCE transaction and send the challenge with this request.
+   * The JSON result still carries only a login ticket and a same-origin start URL.
+   * Bind the client id later with `bindDiscoveredClient` on the app's start page.
+   */
+  signIn?: DiscoveredSignInParams;
 }
 
 /**
- * Hit and miss share this shape. A miss has `matched: false`, the fallback
- * client id, and no tenant name.
+ * Hit and miss share this shape. The body does not include a client id, a
+ * matched flag, auth methods, or a tenant name. The app navigates to `startUrl`.
  */
 export interface DiscoveryResult {
-  clientId: string;
-  matched: boolean;
-  authorizeUrl?: string;
-  tokenUrl?: string;
-  issuer?: string;
-  methods?: string[];
+  /** Opaque. Do not parse it. */
+  loginTicket: string;
+  /** Same origin as `discoverUrl`. Navigate here. The server redirects to Zuth. */
+  startUrl: string;
 }
 
-interface RawHints {
-  authorizeUrl?: unknown;
-  authorize_url?: unknown;
-  tokenUrl?: unknown;
-  token_url?: unknown;
-  issuer?: unknown;
-  methods?: unknown;
-}
-
-interface RawDiscovery extends RawHints {
-  clientId?: unknown;
-  client_id?: unknown;
-  matched?: unknown;
-  fallback?: unknown;
-  hints?: RawHints;
+interface RawDiscovery {
+  loginTicket?: unknown;
+  login_ticket?: unknown;
+  startUrl?: unknown;
+  start_url?: unknown;
 }
 
 const MAX_BODY_CHARS = 16_384;
@@ -99,30 +88,10 @@ function requestBody(input: DiscoverInput): Record<string, string> {
   return { inviteToken };
 }
 
-function readMethods(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-  const methods = value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
-  return methods.length > 0 ? methods : undefined;
-}
-
-function isMatched(body: RawDiscovery, clientId: string, fallbackClientId?: string): boolean {
-  if (typeof body.matched === 'boolean') {
-    return body.matched;
-  }
-  if (body.fallback === true) {
-    return false;
-  }
-  if (fallbackClientId && clientId === fallbackClientId) {
-    return false;
-  }
-  return true;
-}
-
 /**
  * Call an app's discover endpoint.
- * A generic miss is returned, not thrown: same fields, `matched: false`, no tenant name.
+ * A hit and a miss are both HTTP 200 with the same fields: an opaque ticket and
+ * a start URL on the discover origin. Client ids and auth methods are not returned.
  */
 export async function discoverTenant(
   input: DiscoverInput,
@@ -141,9 +110,28 @@ export async function discoverTenant(
     );
   }
 
-  const body = requestBody(input);
+  const lookup = requestBody(input);
+  const signIn = options.signIn ? await createDiscoveredSignIn(options.signIn) : undefined;
+  const body = {
+    ...lookup,
+    ...(signIn
+      ? {
+          codeChallenge: signIn.codeChallenge,
+          codeChallengeMethod: signIn.codeChallengeMethod,
+          state: signIn.state,
+          nonce: signIn.nonce,
+          redirectUri: options.signIn?.redirectUri,
+        }
+      : {}),
+  };
+  const abandon = async (): Promise<void> => {
+    if (signIn) {
+      await discardSignIn(signIn.state, options.signIn?.storage);
+    }
+  };
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (!fetchImpl) {
+    await abandon();
     throw new ZuthTenantError('discovery_failed', 'fetch is not available');
   }
 
@@ -163,6 +151,7 @@ export async function discoverTenant(
       signal: controller.signal,
     });
   } catch (error) {
+    await abandon();
     throw new ZuthTenantError(
       'discovery_failed',
       error instanceof Error && error.name === 'AbortError'
@@ -175,9 +164,11 @@ export async function discoverTenant(
 
   const text = await response.text();
   if (text.length > MAX_BODY_CHARS) {
+    await abandon();
     throw new ZuthTenantError('discovery_failed', 'Discovery response is too large');
   }
   if (!response.ok) {
+    await abandon();
     throw new ZuthTenantError('discovery_failed', `Discovery request failed (${response.status})`);
   }
 
@@ -185,36 +176,40 @@ export async function discoverTenant(
   try {
     parsed = JSON.parse(text);
   } catch {
+    await abandon();
     throw new ZuthTenantError('discovery_failed', 'Discovery response was not JSON');
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    await abandon();
     throw new ZuthTenantError('discovery_failed', 'Discovery response was not an object');
   }
 
   const raw = parsed as RawDiscovery;
-  const hints = raw.hints && typeof raw.hints === 'object' ? raw.hints : {};
-  const clientId = readString(raw.clientId) ?? readString(raw.client_id);
-  if (!clientId) {
-    throw new ZuthTenantError('discovery_failed', 'Discovery response did not include clientId');
+  const loginTicket = readString(raw.loginTicket) ?? readString(raw.login_ticket);
+  const startRaw = readString(raw.startUrl) ?? readString(raw.start_url);
+  if (!loginTicket || loginTicket.length > 4096 || !startRaw) {
+    await abandon();
+    throw new ZuthTenantError('discovery_failed', 'Discovery response did not include a login ticket and start URL');
   }
-
-  // Copy only the public hint fields. Tenant names are never returned.
-  return {
-    clientId,
-    matched: isMatched(raw, clientId, options.fallbackClientId),
-    authorizeUrl:
-      readString(raw.authorizeUrl) ??
-      readString(raw.authorize_url) ??
-      readString(hints.authorizeUrl) ??
-      readString(hints.authorize_url),
-    tokenUrl:
-      readString(raw.tokenUrl) ??
-      readString(raw.token_url) ??
-      readString(hints.tokenUrl) ??
-      readString(hints.token_url),
-    issuer: readString(raw.issuer) ?? readString(hints.issuer),
-    methods: readMethods(raw.methods) ?? readMethods(hints.methods),
-  };
+  let startUrl: URL;
+  try {
+    startUrl = assertFetchableUrl(startRaw, 'startUrl');
+  } catch (error) {
+    await abandon();
+    throw new ZuthTenantError(
+      'invalid_url',
+      error instanceof Error ? error.message : 'startUrl is not allowed',
+    );
+  }
+  if (startUrl.origin !== discoverUrl.origin) {
+    await abandon();
+    throw new ZuthTenantError('invalid_url', 'startUrl must be on the discover endpoint origin');
+  }
+  if (signIn && !startUrl.searchParams.get('state')) {
+    startUrl.searchParams.set('state', signIn.state);
+  }
+  // Client ids, methods, matched/fallback, and tenant names are intentionally dropped.
+  return { loginTicket, startUrl: startUrl.toString() };
 }
 
 /** Discovery client bound to one app endpoint. */

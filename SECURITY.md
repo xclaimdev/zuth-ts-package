@@ -14,9 +14,8 @@ We actively support the following versions with security updates:
 
 **Never store tokens in plain text or insecure storage.**
 
-- ✅ **Recommended**: Use httpOnly cookies (server-side)
-- ✅ **Acceptable**: Encrypted localStorage with secure key management
-- ❌ **Never**: Plain localStorage, sessionStorage, or global variables
+- ✅ **Recommended**: Access token in memory. Refresh token in an HttpOnly, Secure, SameSite cookie set by your API.
+- ❌ **Never**: Access tokens or refresh tokens in `localStorage`. The root `Zuth` client is legacy and must not be given a client secret in a browser.
 
 ### 2. Client Secrets
 
@@ -54,7 +53,13 @@ function isValidRedirectUri(uri: string): boolean {
 }
 ```
 
-### 6. Error Handling
+### 6. Webhooks
+
+Verify `zuth-v1` over the raw body. Read the event type and delivery id from the signed JSON, not from unsigned headers. Use a shared replay store (`redisReplayStore`) when more than one process verifies deliveries. The in-memory store is single-process only.
+
+`legacy` (`allowLegacyScheme: true`) has no timestamp and no replay protection unless the body contains an id. It will be removed in `@zuth/auth` 1.3.0 on 2026-06-30. Do not verify one request with both schemes.
+
+### 7. Error Handling
 
 **Never expose sensitive information in error messages.**
 

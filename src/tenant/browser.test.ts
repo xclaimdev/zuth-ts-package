@@ -1,8 +1,9 @@
 import { createHash } from 'crypto';
 import { handleCallback, memoryStorage, redirectToSignIn, startSignIn, ZuthTenantError } from './index';
 
-const AUTHORIZE = 'https://zuth.example/oauth/authorize';
-const TOKEN = 'https://zuth.example/oauth/token';
+const ISSUER = 'https://zuth.example';
+const AUTHORIZE = `${ISSUER}/oauth/authorize`;
+const TOKEN = `${ISSUER}/oauth/token`;
 const REDIRECT = 'https://orbit.example/auth/callback';
 
 function base64Url(value: string): string {
@@ -25,6 +26,7 @@ describe('tenant browser flow', () => {
     const started = await startSignIn({
       tenantKey: 'xejet',
       clientId: 'client-xejet',
+      issuer: ISSUER,
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -57,6 +59,7 @@ describe('tenant browser flow', () => {
     const started = await startSignIn({
       tenantKey: 'xejet',
       clientId: 'client-xejet',
+      issuer: ISSUER,
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -67,6 +70,7 @@ describe('tenant browser flow', () => {
       callbackUrl: `https://orbit.example/auth/callback?code=auth-code&state=${started.state}`,
       tenantKey: 'xejet',
       clientId: 'client-xejet',
+      issuer: ISSUER,
       storage,
       fetch: (async (url, init) => {
         request = {
@@ -80,7 +84,7 @@ describe('tenant browser flow', () => {
             token_type: 'Bearer',
             expires_in: 3600,
             refresh_token: 'refresh-1',
-            id_token: fakeIdToken({ nonce: started.nonce, aud: 'client-xejet' }),
+            id_token: fakeIdToken({ nonce: started.nonce, aud: 'client-xejet', iss: ISSUER }),
           }),
           { status: 200 },
         );
@@ -114,6 +118,7 @@ describe('tenant browser flow', () => {
     const tenantA = await startSignIn({
       tenantKey: 'xejet',
       clientId: 'client-xejet',
+      issuer: ISSUER,
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -122,6 +127,7 @@ describe('tenant browser flow', () => {
     const tenantB = await startSignIn({
       tenantKey: 'acme',
       clientId: 'client-acme',
+      issuer: ISSUER,
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -134,6 +140,7 @@ describe('tenant browser flow', () => {
         callbackUrl: `${REDIRECT}?code=code-a&state=${tenantA.state}`,
         tenantKey: 'acme',
         clientId: 'client-acme',
+      issuer: ISSUER,
         storage,
         fetch: fetchImpl,
       }),
@@ -144,6 +151,7 @@ describe('tenant browser flow', () => {
         callbackUrl: `${REDIRECT}?code=code-b&state=${tenantB.state}`,
         tenantKey: 'acme',
         clientId: 'client-xejet',
+      issuer: ISSUER,
         storage,
         fetch: fetchImpl,
       }),
@@ -158,6 +166,7 @@ describe('tenant browser flow', () => {
     const started = await startSignIn({
       tenantKey: 'xejet',
       clientId: 'client-xejet',
+      issuer: ISSUER,
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -169,9 +178,10 @@ describe('tenant browser flow', () => {
         callbackUrl: `${REDIRECT}?code=code-1&state=${started.state}`,
         tenantKey: 'xejet',
         clientId: 'client-xejet',
+      issuer: ISSUER,
         storage,
         fetch: (async () =>
-          new Response(JSON.stringify({ access_token: 'access', id_token: fakeIdToken({ nonce: 'other-nonce', aud: 'client-xejet' }) }), {
+          new Response(JSON.stringify({ access_token: 'access', id_token: fakeIdToken({ nonce: 'other-nonce', aud: 'client-xejet', iss: ISSUER }) }), {
             status: 200,
           })) as typeof fetch,
       }),
@@ -180,6 +190,7 @@ describe('tenant browser flow', () => {
     const again = await startSignIn({
       tenantKey: 'xejet',
       clientId: 'client-xejet',
+      issuer: ISSUER,
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -190,12 +201,13 @@ describe('tenant browser flow', () => {
         callbackUrl: `${REDIRECT}?code=code-2&state=${again.state}`,
         tenantKey: 'xejet',
         clientId: 'client-xejet',
+      issuer: ISSUER,
         storage,
         fetch: (async () =>
           new Response(
             JSON.stringify({
               access_token: 'access',
-              id_token: fakeIdToken({ nonce: again.nonce, aud: 'client-acme' }),
+              id_token: fakeIdToken({ nonce: again.nonce, aud: 'client-acme', iss: ISSUER }),
             }),
             { status: 200 },
           )) as typeof fetch,
@@ -211,6 +223,7 @@ describe('tenant browser flow', () => {
         callbackUrl: `${REDIRECT}?code=code&state=not-stored`,
         tenantKey: 'xejet',
         clientId: 'client-xejet',
+      issuer: ISSUER,
         storage,
         fetch: fetchImpl,
       }),
@@ -221,6 +234,7 @@ describe('tenant browser flow', () => {
         callbackUrl: `${REDIRECT}?error=access_denied&state=whatever`,
         tenantKey: 'xejet',
         clientId: 'client-xejet',
+      issuer: ISSUER,
         storage,
         fetch: fetchImpl,
       }),
@@ -229,6 +243,7 @@ describe('tenant browser flow', () => {
     const started = await startSignIn({
       tenantKey: 'xejet',
       clientId: 'client-xejet',
+      issuer: ISSUER,
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -240,6 +255,7 @@ describe('tenant browser flow', () => {
         callbackUrl: `${REDIRECT}?code=code&state=${started.state}`,
         tenantKey: 'xejet',
         clientId: 'client-xejet',
+      issuer: ISSUER,
         storage,
         fetch: fetchImpl,
         now: () => 1_000 + 10 * 60 * 1000 + 1,
@@ -258,6 +274,7 @@ describe('tenant browser flow', () => {
       await redirectToSignIn({
         tenantKey: 'xejet',
         clientId: 'client-xejet',
+      issuer: ISSUER,
         redirectUri: REDIRECT,
         authorizeUrl: AUTHORIZE,
         tokenUrl: TOKEN,
@@ -272,5 +289,141 @@ describe('tenant browser flow', () => {
     }
     expect(assigned[0]).toContain('code_challenge_method=S256');
     expect(assigned[0].startsWith(AUTHORIZE)).toBe(true);
+  });
+
+  test('rejects an authorize or token URL on another origin', async () => {
+    const storage = memoryStorage();
+    await expect(
+      startSignIn({
+        tenantKey: 'xejet',
+        clientId: 'client-xejet',
+        issuer: ISSUER,
+        redirectUri: REDIRECT,
+        authorizeUrl: 'https://evil.example/oauth/authorize',
+        tokenUrl: TOKEN,
+        storage,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_url' });
+    await expect(
+      startSignIn({
+        tenantKey: 'xejet',
+        clientId: 'client-xejet',
+        issuer: ISSUER,
+        redirectUri: REDIRECT,
+        authorizeUrl: AUTHORIZE,
+        tokenUrl: 'https://service.zuthspace.com/oauth/token',
+        storage,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_url' });
+  });
+
+  test('requires id_token iss and aud, and checks azp when aud is a list', async () => {
+    const storage = memoryStorage();
+    const started = await startSignIn({
+      tenantKey: 'xejet',
+      clientId: 'client-xejet',
+      issuer: ISSUER,
+      redirectUri: REDIRECT,
+      authorizeUrl: AUTHORIZE,
+      tokenUrl: TOKEN,
+      storage,
+    });
+    const exchange = (idToken: string) =>
+      handleCallback({
+        callbackUrl: `${REDIRECT}?code=code&state=${started.state}`,
+        tenantKey: 'xejet',
+        clientId: 'client-xejet',
+        issuer: ISSUER,
+        storage,
+        fetch: (async () =>
+          new Response(JSON.stringify({ access_token: 'access', id_token: idToken }), { status: 200 })) as typeof fetch,
+      });
+
+    await expect(exchange(fakeIdToken({ nonce: started.nonce, aud: 'client-xejet' }))).rejects.toMatchObject({
+      code: 'tenant_mismatch',
+    });
+
+    const again = await startSignIn({
+      tenantKey: 'xejet',
+      clientId: 'client-xejet',
+      issuer: ISSUER,
+      redirectUri: REDIRECT,
+      authorizeUrl: AUTHORIZE,
+      tokenUrl: TOKEN,
+      storage,
+    });
+    await expect(
+      handleCallback({
+        callbackUrl: `${REDIRECT}?code=code&state=${again.state}&iss=https://evil.example`,
+        tenantKey: 'xejet',
+        clientId: 'client-xejet',
+        issuer: ISSUER,
+        storage,
+        fetch: jest.fn() as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'tenant_mismatch' });
+
+    const third = await startSignIn({
+      tenantKey: 'xejet',
+      clientId: 'client-xejet',
+      issuer: ISSUER,
+      redirectUri: REDIRECT,
+      authorizeUrl: AUTHORIZE,
+      tokenUrl: TOKEN,
+      storage,
+    });
+    await expect(
+      handleCallback({
+        callbackUrl: `${REDIRECT}?code=code&state=${third.state}`,
+        tenantKey: 'xejet',
+        clientId: 'client-xejet',
+        issuer: ISSUER,
+        storage,
+        fetch: (async () =>
+          new Response(
+            JSON.stringify({
+              access_token: 'access',
+              id_token: fakeIdToken({
+                nonce: third.nonce,
+                iss: ISSUER,
+                aud: ['client-xejet', 'client-other'],
+              }),
+            }),
+            { status: 200 },
+          )) as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'tenant_mismatch' });
+
+    const fourth = await startSignIn({
+      tenantKey: 'xejet',
+      clientId: 'client-xejet',
+      issuer: ISSUER,
+      redirectUri: REDIRECT,
+      authorizeUrl: AUTHORIZE,
+      tokenUrl: TOKEN,
+      storage,
+    });
+    await expect(
+      handleCallback({
+        callbackUrl: `${REDIRECT}?code=code&state=${fourth.state}&iss=${ISSUER}`,
+        tenantKey: 'xejet',
+        clientId: 'client-xejet',
+        issuer: ISSUER,
+        storage,
+        fetch: (async () =>
+          new Response(
+            JSON.stringify({
+              access_token: 'access',
+              id_token: fakeIdToken({
+                nonce: fourth.nonce,
+                iss: ISSUER,
+                aud: ['client-xejet', 'client-other'],
+                azp: 'client-xejet',
+              }),
+            }),
+            { status: 200 },
+          )) as typeof fetch,
+      }),
+    ).resolves.toMatchObject({ nonceVerified: true, clientId: 'client-xejet' });
   });
 });

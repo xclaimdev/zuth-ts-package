@@ -1,6 +1,6 @@
 # Zuth tenant discovery contract
 
-This is the request and response shared by Orbit web, Orbit's API, and the iOS and Android apps. The TypeScript SDK implements it in `@zuth/auth/tenant`. A hit and a miss use the same HTTP status and the same fields. The response never includes a tenant name.
+This is the request and response shared by Orbit web, Orbit's API, and the iOS and Android apps. The TypeScript SDK implements it in `@zuth/auth/tenant`. A hit and a miss use the same HTTP status and the same fields. The response never includes a client id, an auth method, or a tenant name.
 
 ## Request
 
@@ -32,43 +32,36 @@ The endpoint is rate-limited by the app. The SDK does not retry.
 
 ## Response
 
-HTTP 200 for both a hit and a generic miss.
+HTTP 200 for both a hit and a generic miss. The JSON is the same shape either way. Spend the same work on both paths so timing does not reveal a customer.
 
 ```json
 {
-  "clientId": "tenant-or-fallback-client-id",
-  "authorizeUrl": "https://service.zuthspace.com/oauth/authorize",
-  "tokenUrl": "https://service.zuthspace.com/oauth/token",
-  "issuer": "https://service.zuthspace.com",
-  "methods": ["OTP", "SSO", "PASSWORD"],
-  "matched": true
+  "loginTicket": "opaque-short-lived-ticket",
+  "startUrl": "https://orbit.example/api/v1/public/auth/start"
 }
 ```
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `clientId` | yes | Public PKCE client. On a miss this is the shared fallback client. |
-| `authorizeUrl` | no | Hint for the Zuth authorize endpoint. May also be sent as `hints.authorizeUrl`. |
-| `tokenUrl` | no | Hint for the token endpoint. |
-| `issuer` | no | Hint only. Token checks use the app's pinned issuer, not this value. |
-| `methods` | no | `OTP`, `SSO`, `PASSWORD`, or a future method. |
-| `matched` | no | `false` on a generic miss. Omitted on a hit. |
-| `fallback` | no | `true` is also a generic miss when `matched` is omitted. |
+| `loginTicket` | yes | Opaque. The client does not parse it. Aliases: `login_ticket`. |
+| `startUrl` | yes | URL on the same origin as the discover endpoint. The client navigates here. Aliases: `start_url`. |
 
-Snake-case aliases `client_id`, `authorize_url`, and `token_url` are accepted by the SDK.
+The server's start route reads the ticket and responds with a redirect to that tenant's Zuth authorize URL, or to the shared client on a miss. The client id is visible on that redirect. It is not a field of this JSON, so a script cannot enumerate tenants from the discover body.
 
-Do not return `organizationName`, `tenantName`, `workspaceName`, or any other tenant label. The SDK drops those fields if a server sends them.
+Do not return `clientId`, `matched`, `fallback`, `methods`, `organizationName`, `tenantName`, or `workspaceName`. The SDK drops those fields if a server sends them. A body that has a client id but no ticket is a failure, not a miss.
+
+`startUrl` must stay on the discover origin. The SDK rejects any other origin.
 
 A miss is not an HTTP error. HTTP 4xx and 5xx are failures, not misses.
 
-During migration, a tenant that still uses the shared client sets `matched: true` so the SDK does not treat that client id as a miss.
+If the client is going to exchange the code itself, it sends `codeChallenge`, `codeChallengeMethod` (`S256`), `state`, `nonce`, and `redirectUri` in the same POST. The server copies those onto the authorize redirect. It does not invent a new state.
 
 ## What the client does next
 
-1. Keep `clientId` and the tenant key the UI already had (the slug, or the client id when the person typed an email).
-2. Start PKCE S256 against `authorizeUrl` with that `clientId`. Send `state`, `nonce`, `code_challenge`, and `code_challenge_method=S256`. Do not send a client secret.
-3. Store `state`, `nonce`, and the code verifier with that tenant key and client id.
-4. On the callback, load the stored transaction by `state` and reject it when the tenant key or client id does not match the page that started sign-in. Then exchange the code with `code_verifier` and no secret. Reject an `id_token` whose `nonce` or `aud` does not match.
+1. Keep the tenant key the UI already had (the slug, or a fixed key when the person typed an email). Do not take a client id from this response.
+2. Navigate to `startUrl`.
+3. The start route redirects to `{pinnedIssuer}/oauth/authorize` with the stored PKCE challenge. Authorize and token URLs must use the app's pinned issuer origin.
+4. On the callback, load the stored transaction by `state`. Reject it when the tenant key, client id, or issuer does not match the page that started sign-in. Exchange the code with `code_verifier` and no secret. Reject an `id_token` whose `nonce`, `iss`, or `aud` does not match. When `aud` lists more than one value, `azp` must be the tenant client. If the callback includes RFC 9207 `iss`, it must equal the pinned issuer.
 
 ## Token check (server)
 
@@ -76,7 +69,7 @@ The app backend, not the browser, verifies the access token:
 
 - Pinned issuer from configuration.
 - JWKS only from `{issuer}/oauth/jwks`.
-- RS256, key selected by `kid`, one refetch when the kid is new.
+- RS256, key selected by `kid`, one refetch when the kid is new, with a 30 second cooldown shared by every kid of that issuer. A fetch error keeps the last good keys for up to 1 hour.
 - `aud` equals that tenant's client id.
 - `organizationId` is present (`tenantId` or `organization.id` counts when they agree).
 - `exp` and `nbf`, with a few seconds of clock skew.
@@ -88,7 +81,7 @@ The app backend, not the browser, verifies the access token:
 - HMAC-SHA256 over the UTF-8 string `{unixSeconds}.{rawBody}`.
 - `X-Zuth-Signature: v1={lowercase hex}`.
 - `X-Zuth-Timestamp: {unixSeconds}`.
-- Optional `X-Zuth-Event` and `X-Zuth-Delivery`.
-- Reject timestamps outside 300 seconds (30 seconds of skew) and reject a repeated signature or delivery id.
+- The event type and delivery id come from the signed JSON (`type` / `event` / `eventType`, and `id` / `eventId` / `deliveryId`). Do not trust `X-Zuth-Event` or `X-Zuth-Delivery`.
+- Reject timestamps outside 300 seconds (30 seconds of skew) and reject a repeated signature.
 
-The SDK also verifies the older Zuth header `X-Webhook-Signature` (HMAC-SHA256 hex of the raw body, no timestamp) when `scheme` is `legacy`. Header names can be overridden without a new SDK release.
+The older raw-body HMAC (`X-Webhook-Signature`, no timestamp) is `scheme: 'legacy'` plus `allowLegacyScheme: true`. It has no replay protection unless the body contains an id. It is removed in `@zuth/auth` 1.3.0 on 2026-06-30. Do not try both schemes on one request. The default in-memory replay store is single-process only; pass a shared store such as `redisReplayStore` when more than one instance verifies deliveries.

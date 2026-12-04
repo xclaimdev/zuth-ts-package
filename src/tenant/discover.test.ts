@@ -1,4 +1,4 @@
-import { discoverTenant, DiscoveryClient, ZuthTenantError } from './index';
+import { discoverTenant, DiscoveryClient, memoryStorage, ZuthTenantError } from './index';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -7,10 +7,15 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+const TICKET = {
+  loginTicket: 'ticket-opaque',
+  startUrl: 'https://orbit.example/api/v1/public/auth/start',
+};
+
 describe('discoverTenant', () => {
   const discoverUrl = 'https://orbit.example/api/v1/public/auth/discover';
 
-  test('posts an email and returns client id plus authorize hints', async () => {
+  test('posts an email and returns only a ticket and a same-origin start URL', async () => {
     const seen: { url?: string; body?: unknown; method?: string } = {};
     const result = await discoverTenant(
       { email: 'ada@xejet.com' },
@@ -21,12 +26,12 @@ describe('discoverTenant', () => {
           seen.method = init?.method;
           seen.body = JSON.parse(String(init?.body));
           return jsonResponse({
+            ...TICKET,
             clientId: 'client-xejet',
             authorizeUrl: 'https://zuth.example/oauth/authorize',
-            tokenUrl: 'https://zuth.example/oauth/token',
-            issuer: 'https://zuth.example',
             methods: ['OTP', 'SSO'],
             matched: true,
+            organizationName: 'Xejet',
           });
         }) as typeof fetch,
       },
@@ -35,21 +40,17 @@ describe('discoverTenant', () => {
     expect(seen.url).toBe(discoverUrl);
     expect(seen.method).toBe('POST');
     expect(seen.body).toEqual({ email: 'ada@xejet.com' });
-    expect(result).toEqual({
-      clientId: 'client-xejet',
-      matched: true,
-      authorizeUrl: 'https://zuth.example/oauth/authorize',
-      tokenUrl: 'https://zuth.example/oauth/token',
-      issuer: 'https://zuth.example',
-      methods: ['OTP', 'SSO'],
-    });
+    expect(result).toEqual(TICKET);
+    expect(JSON.stringify(result)).not.toContain('client-xejet');
+    expect(JSON.stringify(result)).not.toContain('Xejet');
+    expect(JSON.stringify(result)).not.toContain('OTP');
   });
 
   test('posts a workspace slug or an invite token', async () => {
     const bodies: unknown[] = [];
     const fetchImpl = (async (_url, init) => {
       bodies.push(JSON.parse(String(init?.body)));
-      return jsonResponse({ clientId: 'client-a', matched: true });
+      return jsonResponse(TICKET);
     }) as typeof fetch;
 
     await discoverTenant({ slug: 'xejet' }, { discoverUrl, fetch: fetchImpl });
@@ -57,96 +58,88 @@ describe('discoverTenant', () => {
     expect(bodies).toEqual([{ slug: 'xejet' }, { inviteToken: 'invite-1' }]);
   });
 
-  test('reads nested and snake_case hints', async () => {
-    const result = await discoverTenant(
-      { slug: 'xejet' },
-      {
-        discoverUrl,
-        fetch: (async () =>
-          jsonResponse({
-            client_id: 'client-a',
-            hints: { authorize_url: 'https://zuth.example/oauth/authorize', token_url: 'https://zuth.example/oauth/token' },
-          })) as typeof fetch,
-      },
+  test('a miss uses the same fields as a hit', async () => {
+    const hit = await discoverTenant(
+      { email: 'ada@xejet.com' },
+      { discoverUrl, fetch: (async () => jsonResponse(TICKET)) as typeof fetch },
     );
-    expect(result.clientId).toBe('client-a');
-    expect(result.authorizeUrl).toBe('https://zuth.example/oauth/authorize');
-    expect(result.tokenUrl).toBe('https://zuth.example/oauth/token');
-    expect(result.matched).toBe(true);
-  });
-
-  test('generic miss keeps the fallback client and drops tenant names', async () => {
-    const result = await discoverTenant(
+    const miss = await discoverTenant(
       { email: 'nobody@unknown.example' },
       {
         discoverUrl,
         fetch: (async () =>
           jsonResponse({
+            login_ticket: TICKET.loginTicket,
+            start_url: TICKET.startUrl,
             clientId: 'shared-fallback',
-            authorizeUrl: 'https://zuth.example/oauth/authorize',
             matched: false,
-            organizationName: 'Xejet',
+            fallback: true,
             tenantName: 'Secret Tenant',
-            workspaceName: 'xejet',
           })) as typeof fetch,
       },
     );
-
-    expect(result.matched).toBe(false);
-    expect(result.clientId).toBe('shared-fallback');
-    expect(result.authorizeUrl).toBe('https://zuth.example/oauth/authorize');
-    expect(JSON.stringify(result)).not.toContain('Xejet');
-    expect(JSON.stringify(result)).not.toContain('Secret');
-    expect(Object.keys(result).sort()).toEqual(
-      ['authorizeUrl', 'clientId', 'issuer', 'matched', 'methods', 'tokenUrl'].sort(),
-    );
+    expect(Object.keys(hit).sort()).toEqual(['loginTicket', 'startUrl']);
+    expect(miss).toEqual(hit);
+    expect(JSON.stringify(miss)).not.toContain('Secret');
+    expect(JSON.stringify(miss)).not.toContain('shared-fallback');
   });
 
-  test('fallback true and the configured fallback client id are misses', async () => {
-    const fallback = await discoverTenant(
-      { email: 'a@b.co' },
-      {
-        discoverUrl,
-        fetch: (async () => jsonResponse({ clientId: 'shared', fallback: true })) as typeof fetch,
-      },
-    );
-    expect(fallback.matched).toBe(false);
-
-    const byId = await discoverTenant(
-      { email: 'a@b.co' },
-      {
-        discoverUrl,
-        fallbackClientId: 'shared',
-        fetch: (async () => jsonResponse({ clientId: 'shared', authorizeUrl: 'https://zuth.example/oauth/authorize' })) as typeof fetch,
-      },
-    );
-    expect(byId.matched).toBe(false);
-
-    const explicitHit = await discoverTenant(
-      { email: 'a@b.co' },
-      {
-        discoverUrl,
-        fallbackClientId: 'shared',
-        fetch: (async () => jsonResponse({ clientId: 'shared', matched: true })) as typeof fetch,
-      },
-    );
-    expect(explicitHit.matched).toBe(true);
-  });
-
-  test('rejects a non-success response and an incomplete body', async () => {
+  test('rejects a client-id body, a foreign start URL, and a non-success response', async () => {
     await expect(
       discoverTenant(
         { email: 'a@b.co' },
-        { discoverUrl, fetch: (async () => jsonResponse({ clientId: 'x' }, 404)) as typeof fetch },
+        { discoverUrl, fetch: (async () => jsonResponse({ clientId: 'client-xejet', matched: true })) as typeof fetch },
       ),
     ).rejects.toMatchObject({ code: 'discovery_failed' });
 
     await expect(
       discoverTenant(
         { email: 'a@b.co' },
-        { discoverUrl, fetch: (async () => jsonResponse({ matched: false })) as typeof fetch },
+        {
+          discoverUrl,
+          fetch: (async () =>
+            jsonResponse({
+              loginTicket: 'ticket',
+              startUrl: 'https://evil.example/start',
+            })) as typeof fetch,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'invalid_url' });
+
+    await expect(
+      discoverTenant(
+        { email: 'a@b.co' },
+        { discoverUrl, fetch: (async () => jsonResponse(TICKET, 404)) as typeof fetch },
       ),
     ).rejects.toMatchObject({ code: 'discovery_failed' });
+  });
+
+  test('sends the PKCE challenge and keeps the client id out of the result', async () => {
+    const storage = memoryStorage();
+    let sent: Record<string, string> = {};
+    const result = await discoverTenant(
+      { email: 'ada@xejet.com' },
+      {
+        discoverUrl,
+        signIn: {
+          tenantKey: 'email',
+          issuer: 'https://zuth.example',
+          redirectUri: 'https://orbit.example/auth/callback',
+          storage,
+        },
+        fetch: (async (_url, init) => {
+          sent = JSON.parse(String(init?.body)) as Record<string, string>;
+          return jsonResponse(TICKET);
+        }) as typeof fetch,
+      },
+    );
+    expect(sent.codeChallengeMethod).toBe('S256');
+    expect(sent.codeChallenge).toBeTruthy();
+    expect(sent.state).toBeTruthy();
+    expect(sent).not.toHaveProperty('clientId');
+    expect(result.loginTicket).toBe(TICKET.loginTicket);
+    expect(new URL(result.startUrl).searchParams.get('state')).toBe(sent.state);
+    expect(Object.keys(storage.snapshot())).toHaveLength(1);
   });
 
   test('requires exactly one lookup and a safe discover URL', async () => {
@@ -167,8 +160,8 @@ describe('discoverTenant', () => {
   test('DiscoveryClient uses the bound endpoint', async () => {
     const client = new DiscoveryClient({
       discoverUrl,
-      fetch: (async () => jsonResponse({ clientId: 'client-a', matched: true })) as typeof fetch,
+      fetch: (async () => jsonResponse(TICKET)) as typeof fetch,
     });
-    await expect(client.discover({ slug: 'acme' })).resolves.toMatchObject({ clientId: 'client-a', matched: true });
+    await expect(client.discover({ slug: 'acme' })).resolves.toEqual(TICKET);
   });
 });

@@ -99,36 +99,66 @@ import { verifyAccessToken, verifyWebhook } from '@zuth/auth/verify';
 
 ## Web sign-in
 
-The browser never holds a client secret. Discovery returns a client id and authorize hints. A miss has the same shape as a hit: `matched: false`, the shared fallback client, and no tenant name. Show the same next step either way.
+The browser never holds a client secret. Discovery does not return a client id, a matched flag, or auth methods. A hit and a miss are both HTTP 200 with the same two fields: an opaque `loginTicket` and a `startUrl` on your own origin. Navigate there either way. Your server redirects to Zuth. Do not branch the UI on the discover body.
 
-Save the tenant you started before you leave the page. The callback must pass that same tenant and client id. Do not take them from the `state` query parameter. `state` is only the lookup key for the PKCE transaction.
+`issuer` is this environment's `ZUTH_ISSUER`. Authorize and token URLs must use that origin. The SDK rejects any other origin, including a hard-coded production host from a dev build.
+
+When the page already knows its public client id (a workspace install, not a value parsed from discovery), start PKCE directly:
 
 ```typescript
-import { discoverTenant, redirectToSignIn } from '@zuth/auth/tenant';
+import { redirectToSignIn } from '@zuth/auth/tenant';
 
-const discovery = await discoverTenant(
-  { email }, // or { slug } or { inviteToken } — send exactly one
-  { discoverUrl: 'https://your-api.example/api/v1/public/auth/discover' },
-);
+const issuer = 'https://zuth-dev.example';
+const tenantKey = slug;
+sessionStorage.setItem('zuth.expected', JSON.stringify({ tenantKey, clientId }));
 
-const tenantKey = slug ?? discovery.clientId;
-sessionStorage.setItem(
-  'zuth.expected',
-  JSON.stringify({ tenantKey, clientId: discovery.clientId }),
-);
-
-const issuer = 'https://zuth-dev.example'; // this environment's ZUTH_ISSUER
 await redirectToSignIn({
   tenantKey,
-  clientId: discovery.clientId,
+  clientId,
+  issuer,
   redirectUri: `${location.origin}/auth/callback`,
-  authorizeUrl: discovery.authorizeUrl ?? `${issuer}/oauth/authorize`,
-  tokenUrl: discovery.tokenUrl ?? `${issuer}/oauth/token`,
+  authorizeUrl: `${issuer}/oauth/authorize`,
+  tokenUrl: `${issuer}/oauth/token`,
   loginHint: email,
 });
 ```
 
-`redirectToSignIn` stores a code verifier, `state`, and `nonce` bound to that tenant and client, then navigates. The challenge method is S256. The sign-in transaction expires after 10 minutes.
+Email-first sign-in, where the browser must not learn the client id from discovery:
+
+```typescript
+import { bindDiscoveredClient, discoverTenant } from '@zuth/auth/tenant';
+
+const issuer = 'https://zuth-dev.example';
+const tenantKey = 'email';
+sessionStorage.setItem('zuth.expected', JSON.stringify({ tenantKey }));
+
+const discovery = await discoverTenant(
+  { email }, // or { slug } or { inviteToken } — send exactly one
+  {
+    discoverUrl: 'https://your-api.example/api/v1/public/auth/discover',
+    signIn: {
+      tenantKey,
+      issuer,
+      redirectUri: `${location.origin}/auth/callback`,
+    },
+  },
+);
+location.assign(discovery.startUrl);
+```
+
+`signIn` stores the PKCE verifier, `state`, and `nonce`, and sends the challenge with the discover request. The result is still only `{ loginTicket, startUrl }`. On your start page, the server knows the client id. Bind it there and then go to Zuth:
+
+```typescript
+const state = new URL(location.href).searchParams.get('state') ?? '';
+const authorizeUrl = await bindDiscoveredClient({
+  state,
+  clientId, // from your server session, not from the discover JSON
+  authorizeUrl: `${issuer}/oauth/authorize`,
+});
+location.assign(authorizeUrl);
+```
+
+The challenge method is S256. The sign-in transaction expires after 10 minutes. Save the tenant before you leave the page. The callback must pass that same tenant and client id. Do not take them from the `state` query parameter.
 
 Callback route:
 
@@ -136,12 +166,14 @@ Callback route:
 import { handleCallback, ZuthTenantError } from '@zuth/auth/tenant';
 
 const expected = JSON.parse(sessionStorage.getItem('zuth.expected') ?? '{}');
+const issuer = 'https://zuth-dev.example';
 
 try {
   const tokens = await handleCallback({
     callbackUrl: location.href,
     tenantKey: expected.tenantKey,
     clientId: expected.clientId,
+    issuer,
   });
   // tokens.accessToken, tokens.refreshToken, tokens.expiresIn
   // Hand the access token to your API on each call. The API verifies it.
@@ -154,7 +186,7 @@ try {
 }
 ```
 
-`handleCallback` rejects a missing or unknown state, a state that was stored for another tenant or client, an expired transaction, and an `id_token` whose `nonce` or `aud` does not match. The token request is `application/x-www-form-urlencoded` with `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, and `code_verifier`. It does not send `client_secret`.
+`handleCallback` rejects a missing or unknown state, a state stored for another tenant or client, an expired transaction, an authorization-response `iss` that is not the pinned issuer, and an `id_token` whose `nonce`, `iss`, or `aud` does not match. When `aud` is a list of more than one value, `azp` must be the tenant client. The token request is `application/x-www-form-urlencoded` with `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, and `code_verifier`. It does not send `client_secret`.
 
 ### Token storage and refresh
 
@@ -199,14 +231,15 @@ Rules the SDK enforces:
 
 - `iss` must equal `ZUTH_ISSUER` after normalizing a trailing slash. JWKS is fetched only from `{issuer}/oauth/jwks`.
 - The header `alg` must be `RS256`. `HS256`, `none`, and anything else are rejected before any key fetch.
-- The key is the JWK with that `kid`. A warm cache that lacks the kid is refetched once. A kid that is still missing is remembered until the cache expires (10 minutes).
-- `aud` must equal a client id returned by `resolveAudience`.
+- The key is the JWK with that `kid`. A warm cache that lacks the kid is refetched once, and every kid of that issuer shares a 30 second refetch cooldown. A kid confirmed missing is remembered for the cache TTL (10 minutes), and that negative cache is capped. At most 16 issuers are cached.
+- If the JWKS fetch fails, times out, or returns no usable keys, the last good key set is kept and served for up to 1 hour. An empty or invalid document never replaces a good cache. After that hour, verification fails closed.
+- `aud` must equal a client id returned by `resolveAudience`. An empty list rejects the token.
 - `organizationId` is required. `tenantId` or `organization.id` is accepted when every present value is the same string. If they disagree, verification fails.
 - `exp` is required. `nbf` is checked when present. The default clock skew is 30 seconds, and it cannot be set above 300.
 
 `ZUTH_ISSUER` and `ZUTH_ALLOWED_AUDIENCES` are your application's environment variables. The SDK does not read `process.env`. You pass `issuer` and a resolver.
 
-`resolveAudience` receives the verified claims, including `organizationId`. Look up that organization's current client id (and the previous id while a rotation overlap is open). A product that still has one shared client may return the env allow-list instead.
+`resolveAudience` receives the verified claims, including `organizationId`. Return that organization's current client id, and the previous id while a rotation overlap is open. If the organization has no client row, return an empty list. Do not substitute `ZUTH_ALLOWED_AUDIENCES` for an unknown organization. That env var is only for a product that still has one client per platform and has not split tenants yet.
 
 ```typescript
 function allowedAudiences(): string[] {
@@ -242,10 +275,7 @@ export class ZuthAuthGuard implements CanActivate {
     try {
       const claims = await verifyAccessToken(token, {
         issuer: process.env.ZUTH_ISSUER ?? '',
-        resolveAudience: async (tokenClaims) => {
-          const fromTenant = await this.tenants.clientIdsFor(tokenClaims.organizationId);
-          return fromTenant.length > 0 ? fromTenant : allowedAudiences();
-        },
+        resolveAudience: (tokenClaims) => this.tenants.clientIdsFor(tokenClaims.organizationId),
       });
       request.user = claims;
       request.organizationId = claims.organizationId;
@@ -259,15 +289,11 @@ export class ZuthAuthGuard implements CanActivate {
   }
 }
 
-function allowedAudiences(): string[] {
-  return (process.env.ZUTH_ALLOWED_AUDIENCES ?? '')
-    .split(',')
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0);
-}
 ```
 
-Put `ZuthAuthGuard` on every route that reads or writes tenant data. `/health` can stay open. Do not skip the guard for "internal" routes that still accept a user token.
+`clientIdsFor` returns `[]` when the organization has no client. That rejects the token. Put `ZuthAuthGuard` on every route that reads or writes tenant data. `/health` can stay open. Do not skip the guard for "internal" routes that still accept a user token.
+
+The `allowedAudiences` helper above is only for a product that still has a single client per platform. Do not call it when the tenant lookup misses.
 
 ### Express middleware
 
@@ -304,7 +330,7 @@ export async function zuthAuth(req: Request, res: Response, next: NextFunction) 
 }
 ```
 
-Replace the allow-list resolver with the tenant lookup when the product has a client id per organization. Returning both the current and previous client ids is how rotation stays seamless.
+This allow-list resolver is for a product that has not split clients per organization. Once it has, resolve the client id from `claims.organizationId` and return `[]` when that organization has no row. Returning both the current and previous client ids is how rotation stays seamless. A shared list must not accept a token for an organization that has no client binding.
 
 ## Organization and tenant scoping
 
@@ -328,13 +354,25 @@ Verify the raw body bytes. Parsing JSON and stringifying it again changes the HM
 - HMAC-SHA256 over the UTF-8 string `{unixSeconds}.{rawBody}`.
 - `X-Zuth-Signature: v1={lowercase hex}` (a bare hex digest is also accepted).
 - `X-Zuth-Timestamp`: unix seconds.
-- Optional `X-Zuth-Event` and `X-Zuth-Delivery`.
-- Replay window 300 seconds, plus 30 seconds of clock skew. A repeated signature or delivery id inside that window is rejected.
+- The event type is `type`, `event`, or `eventType` on the signed JSON. The delivery id is `id`, `eventId`, or `deliveryId` on that JSON. `X-Zuth-Event` and `X-Zuth-Delivery` are not signed and are ignored.
+- Replay window 300 seconds, plus 30 seconds of clock skew. The replay key is the signature, plus the body id when the body has one.
+- `secret` may be `[current, previous]` while you rotate. At most two. Signing uses the first.
 
-The Zuth sender on `dev` today still uses `legacy`: HMAC-SHA256 hex of the raw body in `X-Webhook-Signature`, event name in `X-Webhook-Event`, no timestamp. Pass `scheme: 'legacy'` for those deliveries. Legacy retries of the same body stay valid, because the signature does not cover a timestamp. Switch the route to `zuth-v1` when Zuth sends the new headers. Header names can be overridden with `headers` if the sender lands a different map.
+`legacy` is the zuth-backend sender that still signs the raw body into `X-Webhook-Signature` and does not send a timestamp. It is opt-in: `scheme: 'legacy'` and `allowLegacyScheme: true`. The SDK warns once. It will be removed in `@zuth/auth` 1.3.0 on 2026-06-30, after zuth-backend sends `zuth-v1`.
+
+Legacy has no replay protection unless the signed body contains an id. An identical body with no id can be submitted again. Do not read the event name from `X-Webhook-Event`. Do not verify a failed request a second time with the other scheme.
 
 ```typescript
-import { verifyWebhook, ZuthVerifyError } from '@zuth/auth/verify';
+import { redisReplayStore, verifyWebhook, ZuthVerifyError } from '@zuth/auth/verify';
+import Redis from 'ioredis';
+
+const redis = new Redis(process.env.REDIS_URL);
+const replayStore = redisReplayStore({
+  async setIfAbsent(key, ttlMs) {
+    const result = await redis.set(key, '1', 'PX', ttlMs, 'NX');
+    return result === 'OK';
+  },
+});
 
 export async function zuthWebhook(req: Request, res: Response) {
   const raw = Buffer.isBuffer(req.body) ? req.body : null;
@@ -344,8 +382,8 @@ export async function zuthWebhook(req: Request, res: Response) {
   }
   try {
     const event = await verifyWebhook(raw, req.headers, {
-      secret: process.env.ZUTH_WEBHOOK_SECRET ?? '',
-      scheme: 'zuth-v1', // use 'legacy' until the sender switches
+      secret: [process.env.ZUTH_WEBHOOK_SECRET ?? '', process.env.ZUTH_WEBHOOK_SECRET_PREVIOUS ?? ''].filter(Boolean),
+      replayStore,
     });
     if (event.eventType === 'user.deactivated' || event.eventType === 'membership.removed') {
       // Suspend or remove that membership. Do not delete the person from other organizations.
@@ -366,7 +404,9 @@ export async function zuthWebhook(req: Request, res: Response) {
 }
 ```
 
-Do the membership change only after `verifyWebhook` returns. A bad signature, a stale timestamp, or a replay must not change data.
+`memoryReplayStore()` is the default when you omit `replayStore`. It lives in one process, it is wiped on restart, and it does not protect a second instance. Use it in tests and on a single local process. Any deployed API with more than one instance needs a shared store such as the Redis adapter above.
+
+Do the membership change only after `verifyWebhook` returns. A bad signature, a stale timestamp, or a replay must not change data. The event name you act on is `event.eventType` from the body, not a header.
 
 | Event | What the product should do |
 | --- | --- |
@@ -375,7 +415,7 @@ Do the membership change only after `verifyWebhook` returns. A bad signature, a 
 | `domain.lapsed` | Stop new domain-based joins. Do not kick existing members solely because the domain lapsed. |
 | `client.disabled` | Stop sign-in for that client and drop sessions whose tokens were issued to it. |
 
-`event.data` is the envelope's `data` field when the body has one, otherwise the whole JSON body. `event.eventType` comes from the event header, then from `type`, `event`, or `eventType` on the body.
+`event.data` is the envelope's `data` field when the body has one, otherwise the whole JSON body. `event.eventType` and `event.deliveryId` come only from the signed body.
 
 ## Error codes
 
@@ -386,12 +426,12 @@ Show people a generic sign-in or "unauthorized" message. Log the `code` on the s
 | `code` | Meaning | What to do |
 | --- | --- | --- |
 | `discovery_invalid_input` | Missing discover URL, or not exactly one of email, slug, invite token. | Fix the caller. |
-| `discovery_failed` | Discover endpoint was down, non-JSON, or had no `clientId`. A generic miss is not this error. | Retry later. Show a generic failure. |
-| `invalid_url` | Discover, authorize, or token URL was not https (localhost http is allowed). | Fix configuration. |
+| `discovery_failed` | Discover endpoint was down, non-JSON, or had no login ticket and start URL. A generic miss is not this error. | Retry later. Show a generic failure. |
+| `invalid_url` | A URL was not https (localhost http is allowed), `startUrl` left the discover origin, or authorize/token left the issuer origin. | Fix configuration. |
 | `storage_unavailable` | `sessionStorage` or `window` was missing. | Pass `storage`, or call `redirectToSignIn` in the browser. |
 | `public_client_only` | A client secret was about to be sent. | Remove it. |
 | `state_mismatch` | Callback state was missing or not one this browser stored. | Restart sign-in. |
-| `tenant_mismatch` | State belonged to another tenant or client, or the id_token `aud` did not match. | Restart sign-in. Do not exchange the code. |
+| `tenant_mismatch` | State belonged to another tenant, client, or issuer, or the id_token `iss`, `aud`, or `azp` did not match. | Restart sign-in. Do not exchange the code. |
 | `nonce_mismatch` | id_token nonce did not match, or the id_token was missing. | Restart sign-in. Set `requireNonce: false` only if the token endpoint truly returns no id_token. |
 | `transaction_expired` | More than 10 minutes passed before the callback. | Restart sign-in. |
 | `token_exchange_failed` | Token endpoint rejected the code or returned no access token. | Restart sign-in. |
@@ -406,8 +446,8 @@ Show people a generic sign-in or "unauthorized" message. Log the `code` on the s
 | `issuer_mismatch` | Token `iss` is not the pinned issuer. No outbound call is made to that host. | 401 |
 | `algorithm_rejected` | `alg` was not `RS256` (`HS256` and `none` included). | 401 |
 | `kid_missing` | No `kid` header. | 401 |
-| `unknown_kid` | Kid was not in the pinned JWKS after one refetch. | 401 |
-| `jwks_unavailable` | Pinned JWKS could not be fetched. | 401 or 503 if your issuer is down. |
+| `unknown_kid` | Kid was not in the pinned JWKS. A repeat inside the cooldown does not fetch again. | 401 |
+| `jwks_unavailable` | Pinned JWKS could not be fetched and there is no good key set younger than 1 hour. | 401 or 503 if your issuer is down. |
 | `signature_invalid` | RSA signature did not match the pinned key. | 401 |
 | `token_malformed` | Not a compact JWT. | 401 |
 | `token_expired` | Missing or past `exp`, beyond skew. | 401 |
@@ -415,7 +455,7 @@ Show people a generic sign-in or "unauthorized" message. Log the `code` on the s
 | `audience_mismatch` | `aud` is not a client id the resolver returned. | 401 |
 | `organization_missing` | No `organizationId`, `tenantId`, or `organization.id`. | 401 |
 | `organization_mismatch` | Those organization claims disagree. | 401 |
-| `webhook_config` | Secret missing, or an unknown scheme. | 500, fix the env var. |
+| `webhook_config` | Secret missing, more than two secrets, an unknown scheme, or `legacy` without `allowLegacyScheme`. | 500, fix the env var. |
 | `webhook_signature` | HMAC did not match. | 401 |
 | `webhook_timestamp` | Timestamp missing or outside the replay window. | 401 |
 | `webhook_replay` | This signature or delivery id was already accepted. | 401 |
@@ -445,7 +485,7 @@ Do not:
 
 ## Mobile
 
-iOS and Android do not use this npm package. They call the same discover endpoint and the same PKCE steps. Follow [DISCOVERY_CONTRACT.md](DISCOVERY_CONTRACT.md): one of `email`, `slug`, or `inviteToken`; the same response shape for a hit and a miss; S256; `state` and `nonce` bound to the tenant and client; token exchange with `code_verifier` and no secret.
+iOS and Android do not use this npm package. They call the same discover endpoint and the same PKCE steps. Follow [DISCOVERY_CONTRACT.md](DISCOVERY_CONTRACT.md): one of `email`, `slug`, or `inviteToken`; the same `{ loginTicket, startUrl }` response for a hit and a miss; S256; `state` and `nonce` bound to the tenant and client; token exchange with `code_verifier` and no secret.
 
 Register each app's https app link (prefer that over a custom scheme) on every tenant client. A refresh token from the old shared client will not work after the client id changes, so plan one re-sign-in. The API's allowed audience list must include the mobile client ids, or the per-tenant client those apps now use.
 
@@ -463,7 +503,7 @@ Remove these patterns:
 
 | Old | Replacement |
 | --- | --- |
-| One `VITE_ZUTH_CLIENT_ID` for every tenant | `discoverTenant`, then that result's `clientId`. |
+| One `VITE_ZUTH_CLIENT_ID` for every tenant | `discoverTenant` returns a ticket and a same-origin start URL. The server chooses the client. |
 | `client_secret` in the browser or mobile app | Public PKCE. Delete the secret from the client. |
 | HS256 with `ZUTH_JWT_SECRET` or `JWT_SECRET` | `verifyAccessToken`. `algorithm_rejected` is the expected result for an HS256 token. |
 | Trusting a token because `GET /auth/me` returned 200 | Verify the JWT. `/auth/me` can still load a profile after the token is verified. It is not the check. |

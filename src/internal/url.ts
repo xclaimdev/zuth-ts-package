@@ -44,6 +44,14 @@ export function canonicalIssuer(raw: string): string {
   return text;
 }
 
+/** Reject an authorize or token URL whose origin is not the pinned issuer. */
+export function assertSameIssuerOrigin(url: URL, issuer: string, label: string): void {
+  const pinned = new URL(canonicalIssuer(issuer));
+  if (url.origin !== pinned.origin) {
+    throw new UnsafeUrlError(`${label} must use the pinned issuer origin`);
+  }
+}
+
 export function assertRedirectUri(raw: string): string {
   let url: URL;
   try {

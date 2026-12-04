@@ -102,7 +102,7 @@ sessionStorage.removeItem('oauth_state'); // Clean up
 const tokenResponse = await zuth.oauth.handleCallback(
   window.location.href,
   'your-client-id',
-  undefined, // clientSecret (not recommended for client-side)
+  undefined, // legacy root client: browsers must pass undefined. Use @zuth/auth/tenant instead.
   'https://yourapp.com/callback',
   originalState || undefined // Validate state for CSRF protection
 );
@@ -169,7 +169,7 @@ await zuth.auth.revokeSession('session-id');
 ### Token Management
 
 ```typescript
-// Set token manually (e.g., from localStorage)
+// Set a token the app already holds in memory. Do not read it from localStorage.
 zuth.setAccessToken('your-token-here');
 
 // Check if authenticated
@@ -202,55 +202,49 @@ try {
 
 ## Multi-tenant sign-in
 
-`@zuth/auth/tenant` is the browser (and React Native / Node) client used by every multi-tenant app. `@zuth/auth/verify` is the server-side token and webhook check. The root `@zuth/auth` export is unchanged.
+`@zuth/auth/tenant` is the browser (and React Native / Node) client used by every multi-tenant app. `@zuth/auth/verify` is the server-side token and webhook check. The root `@zuth/auth` class is the legacy password, MFA, and session client. New sign-in does not use it, and it must not be given a client secret in a browser.
 
 The full adoption steps, environment variables, error codes, and webhook behaviour are in [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md). The per-product checklist is [docs/MIGRATION_CHECKLIST.md](docs/MIGRATION_CHECKLIST.md). Mobile apps follow [docs/DISCOVERY_CONTRACT.md](docs/DISCOVERY_CONTRACT.md).
 
-Discovery hits and misses return the same shape. A miss has `matched: false`, the shared fallback `clientId`, and no tenant name. The request and response fields are specified in [docs/DISCOVERY_CONTRACT.md](docs/DISCOVERY_CONTRACT.md) so iOS and Android can implement the same flow.
+Discovery hits and misses return the same shape: `loginTicket` and `startUrl` only. The response has no client id and no tenant name.
 
 ### Web
 
 ```typescript
 import { discoverTenant, handleCallback, startSignIn } from '@zuth/auth/tenant';
 
+const issuer = 'https://zuth-dev.example'; // this environment only
 const discovery = await discoverTenant(
   { email }, // or { slug } or { inviteToken }
-  { discoverUrl: 'https://orbit.example/api/v1/public/auth/discover' },
+  {
+    discoverUrl: 'https://orbit.example/api/v1/public/auth/discover',
+    signIn: {
+      tenantKey: slug ?? 'email',
+      issuer,
+      redirectUri: `${location.origin}/auth/callback`,
+    },
+  },
 );
-
-// Save the tenant before leaving the page. Do not read it back from the OAuth state.
-const tenantKey = slug ?? discovery.clientId;
-sessionStorage.setItem(
-  'zuth.expected',
-  JSON.stringify({ tenantKey, clientId: discovery.clientId }),
-);
-
-const { url } = await startSignIn({
-  tenantKey,
-  clientId: discovery.clientId,
-  redirectUri: `${location.origin}/auth/callback`,
-  authorizeUrl: discovery.authorizeUrl ?? 'https://service.zuthspace.com/oauth/authorize',
-  tokenUrl: discovery.tokenUrl ?? 'https://service.zuthspace.com/oauth/token',
-  loginHint: email,
-});
-location.assign(url);
+location.assign(discovery.startUrl);
 ```
 
-Callback route. `tenantKey` and `clientId` come from the value saved above, or from the workspace URL. They are not taken from the `state` query parameter.
+When the page already has its public client id, call `startSignIn` with that id and with `authorizeUrl` and `tokenUrl` on `issuer`. Do not point a dev app at the production issuer.
+
+Callback route. `tenantKey` and `clientId` come from your own page, not from the discover body and not from the `state` query parameter.
 
 ```typescript
 import { handleCallback } from '@zuth/auth/tenant';
 
-const expected = JSON.parse(sessionStorage.getItem('zuth.expected') ?? '{}');
 const tokens = await handleCallback({
   callbackUrl: location.href,
-  tenantKey: expected.tenantKey,
-  clientId: expected.clientId,
+  tenantKey,
+  clientId,
+  issuer,
 });
-// Send tokens.accessToken to your API. The API checks it with @zuth/auth/verify.
+// Send tokens.accessToken to your API. Keep it in memory. The API checks it with @zuth/auth/verify.
 ```
 
-`startSignIn` creates an S256 PKCE verifier, `state`, and `nonce`, and stores them bound to that tenant and client id. `handleCallback` rejects a missing state, a state that was stored for a different tenant or client, and an `id_token` nonce that does not match. The token request is a public client: it sends `code_verifier` and does not send a client secret.
+`startSignIn` creates an S256 PKCE verifier, `state`, and `nonce`, and stores them bound to that tenant, client id, and issuer. `handleCallback` rejects a missing state, a state stored for a different tenant or client, an `id_token` whose `iss`, `nonce`, or `aud` does not match, and an authorize or token URL on another origin. The token request is a public client: it sends `code_verifier` and does not send a client secret.
 
 ### Orbit backend (NestJS guard)
 
@@ -296,7 +290,9 @@ export class ZuthAuthGuard implements CanActivate {
 
 ### Zuth webhooks
 
-The default scheme is `zuth-v1`: HMAC-SHA256 over `{timestamp}.{rawBody}`, header `X-Zuth-Signature: v1={hex}`, header `X-Zuth-Timestamp` (unix seconds), 300 second replay window. Pass the raw body bytes. The current zuth-backend sender still uses `X-Webhook-Signature` over the raw body and no timestamp; verify those deliveries with `scheme: 'legacy'`. Header names can be changed when the sender lands.
+The default scheme is `zuth-v1`: HMAC-SHA256 over `{timestamp}.{rawBody}`, header `X-Zuth-Signature: v1={hex}`, header `X-Zuth-Timestamp` (unix seconds), 300 second replay window. The event type and delivery id are read from the signed body, not from `X-Zuth-Event` or `X-Zuth-Delivery`. Pass the raw body bytes and a shared `replayStore` when more than one instance is running. The in-memory default is single-process only.
+
+The current zuth-backend sender still uses `X-Webhook-Signature` over the raw body and no timestamp. That path is opt-in (`scheme: 'legacy'`, `allowLegacyScheme: true`), has no replay protection unless the body contains an id, and will be removed in `@zuth/auth` 1.3.0 on 2026-06-30. Do not try both schemes on the same request.
 
 ```typescript
 import { verifyWebhook } from '@zuth/auth/verify';
@@ -304,7 +300,7 @@ import { verifyWebhook } from '@zuth/auth/verify';
 async function zuthWebhook(rawBody: string, headers: Record<string, string>) {
   const event = await verifyWebhook(rawBody, headers, {
     secret: process.env.ZUTH_WEBHOOK_SECRET!,
-    // scheme: 'legacy',
+    replayStore, // redisReplayStore(...) outside a single local process
   });
   if (event.eventType === 'user.deactivated' || event.eventType === 'membership.removed') {
     // suspend the membership named in event.data
@@ -319,8 +315,8 @@ async function zuthWebhook(rawBody: string, headers: Record<string, string>) {
 ```typescript
 const zuth = new Zuth({
   baseUrl: 'https://api.zuth.example.com', // Required
-  clientId: 'your-client-id', // Optional, for OAuth
-  clientSecret: 'your-client-secret', // Optional, not recommended for client-side
+  clientId: 'your-client-id', // Optional, for the legacy OAuth helper
+  clientSecret: 'your-client-secret', // Server only. Never set this in a browser.
   redirectUri: 'https://yourapp.com/callback', // Optional, default OAuth redirect
   timeout: 30000, // Optional, request timeout in ms (default: 30000)
   headers: { // Optional, custom headers
@@ -342,47 +338,15 @@ The SDK includes built-in security features:
 
 ## Security Best Practices
 
+The root `Zuth` class below is legacy. Do not put a `clientSecret` in browser code. New apps use `@zuth/auth/tenant` with a public PKCE client and no secret parameter.
+
 ### 1. Never Store Client Secret in Client-Side Code
 
-```typescript
-// ❌ BAD - Never do this in browser code
-const zuth = new Zuth({
-  baseUrl: 'https://api.zuth.example.com',
-  clientSecret: 'secret', // This will be exposed!
-});
-
-// ✅ GOOD - Only use clientId in browser
-const zuth = new Zuth({
-  baseUrl: 'https://api.zuth.example.com',
-  clientId: 'your-client-id',
-});
-```
+A browser or mobile app sends `client_id` and a PKCE verifier. It does not have a client secret to configure.
 
 ### 2. Secure Token Storage
 
-```typescript
-// Store token securely (consider using httpOnly cookies in production)
-const token = zuth.client.getAccessToken();
-if (token) {
-  // Use secure storage (e.g., httpOnly cookies, secure localStorage with encryption)
-  localStorage.setItem('zuth_token', token);
-}
-
-// Restore token on app initialization
-const savedToken = localStorage.getItem('zuth_token');
-if (savedToken) {
-  zuth.setAccessToken(savedToken);
-  
-  // Verify token is still valid
-  try {
-    await zuth.auth.getCurrentUser();
-  } catch (error) {
-    // Token expired, clear it
-    zuth.clearAuth();
-    localStorage.removeItem('zuth_token');
-  }
-}
-```
+Keep the access token in memory. Prefer an HttpOnly, Secure cookie, set by your API, for the refresh token. Do not write access tokens or refresh tokens to `localStorage`. The legacy snippets that did that are not part of the tenant flow. See [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md).
 
 ### 3. Handle Token Refresh
 
@@ -437,8 +401,10 @@ if (isValidRedirectUri(redirectUri)) {
 
 ## React Integration Example
 
+This uses the legacy root client. Multi-tenant apps should follow the web example above and keep tokens in memory.
+
 ```typescript
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Zuth, User } from '@zuth/auth';
 
 const zuth = new Zuth({
@@ -447,42 +413,17 @@ const zuth = new Zuth({
 
 function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    // Restore token from storage
-    const token = localStorage.getItem('zuth_token');
-    if (token) {
-      zuth.setAccessToken(token);
-      zuth.auth.getCurrentUser()
-        .then(setUser)
-        .catch(() => {
-          zuth.clearAuth();
-          localStorage.removeItem('zuth_token');
-        })
-        .finally(() => setLoading(false));
-    } else {
-      setLoading(false);
-    }
-  }, []);
 
   const handleLogin = async (email: string, password: string) => {
-    try {
-      const response = await zuth.auth.login({ email, password });
-      localStorage.setItem('zuth_token', response.access_token);
-      setUser(response.user);
-    } catch (error) {
-      console.error('Login failed:', error);
-    }
+    const response = await zuth.auth.login({ email, password });
+    // The SDK keeps the access token in memory. Do not copy it to localStorage.
+    setUser(response.user);
   };
 
   const handleLogout = async () => {
     await zuth.auth.logout();
-    localStorage.removeItem('zuth_token');
     setUser(null);
   };
-
-  if (loading) return <div>Loading...</div>;
 
   return (
     <div>
@@ -630,10 +571,10 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ### 1.1.0
 
-- `@zuth/auth/tenant`: discovery client, PKCE S256 sign-in, callback checks for state, nonce, and tenant. Public client only.
-- `@zuth/auth/verify`: pinned-issuer RS256 access-token check and Zuth webhook verification.
+- `@zuth/auth/tenant`: opaque discovery ticket, PKCE S256, callback checks for state, nonce, tenant, issuer, and audience. Public client only.
+- `@zuth/auth/verify`: pinned-issuer RS256 checks, stale JWKS for up to one hour, and webhook verification that trusts the signed body.
 - Consumer docs: [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md), [docs/MIGRATION_CHECKLIST.md](docs/MIGRATION_CHECKLIST.md), and [docs/DISCOVERY_CONTRACT.md](docs/DISCOVERY_CONTRACT.md).
-- Root `@zuth/auth` exports are unchanged.
+- Root `@zuth/auth` exports are unchanged. That client is legacy.
 
 ### 1.0.0
 
