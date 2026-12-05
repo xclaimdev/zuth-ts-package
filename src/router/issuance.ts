@@ -3,7 +3,6 @@ import { ZuthRouterError } from './errors';
 
 const MIN_KEY_BYTES = 32;
 const HEADER = 'X-Zuth-Issuance-Key';
-const IPV4 = /^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
 export interface RouterClientOptions {
   /** Pinned Zuth issuer. The issuance key is sent only to this origin. */
@@ -27,16 +26,12 @@ export interface LoginTicketRequest {
 }
 
 /**
- * Development and test may boot without a key. `ZUTH_ENV` wins when it is set.
- * Unset `ZUTH_ENV` uses `NODE_ENV`. Anything else, including both unset, is production.
+ * Development and test may boot without a key. Only `ZUTH_ENV` is read.
+ * `NODE_ENV` is ignored. Unset, or any other value, is production.
  */
 export function isRelaxedRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
   const named = env.ZUTH_ENV?.trim() ?? '';
-  if (named) {
-    return named === 'development' || named === 'test';
-  }
-  const node = env.NODE_ENV?.trim() ?? '';
-  return node === 'development' || node === 'test';
+  return named === 'development' || named === 'test';
 }
 
 function keyBytes(value: string): number {
@@ -122,12 +117,12 @@ export async function issueLoginTicket(
   const redirectUri = requireText(request.redirectUri, 'redirectUri');
   const loginHint = requireText(request.loginHint, 'loginHint');
   const codeChallenge = requireText(request.codeChallenge, 'codeChallenge');
-  const endUserIp = requireText(request.endUserIp, 'endUserIp');
+  const endUserIp = normalizeEndUserIp(request.endUserIp);
   if (request.codeChallengeMethod && request.codeChallengeMethod !== 'S256') {
     throw new ZuthRouterError('config_invalid', 'codeChallengeMethod must be S256');
   }
-  if (!IPV4.test(endUserIp)) {
-    throw new ZuthRouterError('config_invalid', 'endUserIp must be an IPv4 address');
+  if (!endUserIp) {
+    throw new ZuthRouterError('config_invalid', 'endUserIp must be a public IPv4 address');
   }
 
   let url: URL;
@@ -193,19 +188,61 @@ export async function issueLoginTicket(
 
 /**
  * Construct at process start. Outside development and test this throws when
- * `ZUTH_ISSUANCE_KEY` is missing, before the server accepts traffic.
+ * `ZUTH_ISSUANCE_KEY` is missing, or when the issuer is not https, before the
+ * server accepts traffic. Development and test are `ZUTH_ENV` only.
  */
 export function createRouterClient(options: RouterClientOptions): {
   issuer: string;
   clientId: string;
   issueLoginTicket: (request: LoginTicketRequest) => Promise<{ ticket: string }>;
 } {
-  assertIssuanceKey(options.env ?? process.env);
-  const issuer = canonicalIssuer(options.issuer);
+  const env = options.env ?? process.env;
+  let issuer: string;
+  try {
+    issuer = canonicalIssuer(options.issuer);
+  } catch {
+    throw new ZuthRouterError('issuer_mismatch', 'Issuer is not a fetchable Zuth origin');
+  }
+  if (!isRelaxedRuntime(env) && new URL(issuer).protocol !== 'https:') {
+    throw new ZuthRouterError('config_invalid', 'Issuer must use HTTPS outside development and test');
+  }
+  assertIssuanceKey(env);
   const clientId = requireText(options.clientId, 'clientId');
   return {
     issuer,
     clientId,
     issueLoginTicket: (request) => issueLoginTicket({ ...options, issuer, clientId }, request),
   };
+}
+
+/**
+ * Zuth's login-ticket rule. Public IPv4, plus carrier-grade NAT
+ * `100.64.0.0/10`. IPv4-mapped IPv6 (`::ffff:203.0.113.10`) is unwrapped.
+ * IPv6, loopback, link-local, and the other private ranges are rejected
+ * the same way as a missing address.
+ */
+function normalizeEndUserIp(value: string | undefined): string | null {
+  if (!value) return null;
+  let ip = value.trim();
+  if (ip.toLowerCase().startsWith('::ffff:')) {
+    ip = ip.slice(7);
+  }
+  if (!isStrictIpv4(ip)) return null;
+  const parts = ip.split('.').map((part) => Number(part));
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return null;
+  if (a === 169 && b === 254) return null;
+  if (a === 172 && b >= 16 && b <= 31) return null;
+  if (a === 192 && b === 168) return null;
+  if (a >= 224) return null;
+  return ip;
+}
+
+function isStrictIpv4(ip: string): boolean {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^(0|[1-9]\d{0,2})$/.test(part)) return false;
+    return Number(part) <= 255;
+  });
 }
