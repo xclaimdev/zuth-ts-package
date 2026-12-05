@@ -27,10 +27,10 @@ describe('tenant browser flow', () => {
       tenantKey: 'xejet',
       clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
-      loginHint: 'ada@xejet.com',
       storage,
       now: () => 1_700_000_000_000,
     });
@@ -42,7 +42,8 @@ describe('tenant browser flow', () => {
     expect(url.searchParams.get('state')).toBe(started.state);
     expect(url.searchParams.get('nonce')).toBe(started.nonce);
     expect(url.searchParams.get('client_id')).toBe('client-xejet');
-    expect(url.searchParams.get('login_hint')).toBe('ada@xejet.com');
+    expect(url.searchParams.get('login_ticket')).toBe('opaque-ticket');
+    expect(url.searchParams.get('login_hint')).toBeNull();
     expect(url.searchParams.get('client_secret')).toBeNull();
 
     const stored = JSON.parse(Object.values(storage.snapshot())[0]);
@@ -60,6 +61,7 @@ describe('tenant browser flow', () => {
       tenantKey: 'xejet',
       clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -119,6 +121,7 @@ describe('tenant browser flow', () => {
       tenantKey: 'xejet',
       clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -128,6 +131,7 @@ describe('tenant browser flow', () => {
       tenantKey: 'acme',
       clientId: 'client-acme',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -167,6 +171,7 @@ describe('tenant browser flow', () => {
       tenantKey: 'xejet',
       clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -191,6 +196,7 @@ describe('tenant browser flow', () => {
       tenantKey: 'xejet',
       clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -206,7 +212,7 @@ describe('tenant browser flow', () => {
         fetch: (async () =>
           new Response(
             JSON.stringify({
-              access_token: 'access',
+              access_token: fakeIdToken({ aud: 'client-xejet', iss: ISSUER }),
               id_token: fakeIdToken({ nonce: again.nonce, aud: 'client-acme', iss: ISSUER }),
             }),
             { status: 200 },
@@ -244,6 +250,7 @@ describe('tenant browser flow', () => {
       tenantKey: 'xejet',
       clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -275,6 +282,7 @@ describe('tenant browser flow', () => {
         tenantKey: 'xejet',
         clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
         redirectUri: REDIRECT,
         authorizeUrl: AUTHORIZE,
         tokenUrl: TOKEN,
@@ -298,6 +306,7 @@ describe('tenant browser flow', () => {
         tenantKey: 'xejet',
         clientId: 'client-xejet',
         issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
         redirectUri: REDIRECT,
         authorizeUrl: 'https://evil.example/oauth/authorize',
         tokenUrl: TOKEN,
@@ -309,6 +318,7 @@ describe('tenant browser flow', () => {
         tenantKey: 'xejet',
         clientId: 'client-xejet',
         issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
         redirectUri: REDIRECT,
         authorizeUrl: AUTHORIZE,
         tokenUrl: 'https://service.zuthspace.com/oauth/token',
@@ -323,6 +333,7 @@ describe('tenant browser flow', () => {
       tenantKey: 'xejet',
       clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -347,6 +358,7 @@ describe('tenant browser flow', () => {
       tenantKey: 'xejet',
       clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -367,6 +379,7 @@ describe('tenant browser flow', () => {
       tenantKey: 'xejet',
       clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,
@@ -398,6 +411,7 @@ describe('tenant browser flow', () => {
       tenantKey: 'xejet',
       clientId: 'client-xejet',
       issuer: ISSUER,
+      loginTicket: 'opaque-ticket',
       redirectUri: REDIRECT,
       authorizeUrl: AUTHORIZE,
       tokenUrl: TOKEN,

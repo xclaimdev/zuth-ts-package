@@ -204,33 +204,31 @@ try {
 
 `@zuth/auth/tenant` is the browser (and React Native / Node) client used by every multi-tenant app. `@zuth/auth/verify` is the server-side token and webhook check. The root `@zuth/auth` class is the legacy password, MFA, and session client. New sign-in does not use it, and it must not be given a client secret in a browser.
 
-The full adoption steps, environment variables, error codes, and webhook behaviour are in [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md). The per-product checklist is [docs/MIGRATION_CHECKLIST.md](docs/MIGRATION_CHECKLIST.md). Mobile apps follow [docs/DISCOVERY_CONTRACT.md](docs/DISCOVERY_CONTRACT.md).
+The full adoption steps are in [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md). Moving off discover, redeem, start, and callback-client is [docs/ROUTER_MIGRATION.md](docs/ROUTER_MIGRATION.md). Inserting the router row is [docs/ZUTH_MANAGER.md](docs/ZUTH_MANAGER.md).
 
-Discovery hits and misses return the same shape: `loginTicket` and `startUrl` only. The response has no client id and no tenant name.
+The browser sends one public router client id plus a `loginTicket` from the product backend. It does not call discover. After the code exchange, `audienceClientId` is the access token `aud`. Refresh sends that value as `client_id`.
 
 ### Web
 
 ```typescript
-import { discoverTenant, handleCallback, startSignIn } from '@zuth/auth/tenant';
+import { handleCallback, startSignIn } from '@zuth/auth/tenant';
 
 const issuer = 'https://zuth-dev.example'; // this environment only
-const discovery = await discoverTenant(
-  { email }, // or { slug } or { inviteToken }
-  {
-    discoverUrl: 'https://orbit.example/api/v1/public/auth/discover',
-    signIn: {
-      tenantKey: slug ?? 'email',
-      issuer,
-      redirectUri: `${location.origin}/auth/callback`,
-    },
-  },
-);
-location.assign(discovery.startUrl);
+const started = await startSignIn({
+  tenantKey,
+  clientId: routerClientId,
+  loginTicket,
+  issuer,
+  redirectUri: `${location.origin}/auth/callback`,
+  authorizeUrl: `${issuer}/oauth/authorize`,
+  tokenUrl: `${issuer}/oauth/token`,
+});
+location.assign(started.url);
 ```
 
-When the page already has its public client id, call `startSignIn` with that id and with `authorizeUrl` and `tokenUrl` on `issuer`. Do not point a dev app at the production issuer.
+The product server creates that ticket with `issueLoginTicket` from `@zuth/auth/router` and `ZUTH_ISSUANCE_KEY`. Do not point a dev app at the production issuer.
 
-Callback route. `tenantKey` and `clientId` come from your own page, not from the discover body and not from the `state` query parameter.
+Callback route. `tenantKey` and `clientId` are the router client and the tenant key you stored, not values from a discover body or from the `state` query parameter.
 
 ```typescript
 import { handleCallback } from '@zuth/auth/tenant';
@@ -238,13 +236,14 @@ import { handleCallback } from '@zuth/auth/tenant';
 const tokens = await handleCallback({
   callbackUrl: location.href,
   tenantKey,
-  clientId,
+  clientId: routerClientId,
   issuer,
 });
-// Send tokens.accessToken to your API. Keep it in memory. The API checks it with @zuth/auth/verify.
+// tokens.audienceClientId is the tenant client (the access token aud).
+// Send tokens.accessToken to your API. Keep it in memory.
 ```
 
-`startSignIn` creates an S256 PKCE verifier, `state`, and `nonce`, and stores them bound to that tenant, client id, and issuer. `handleCallback` rejects a missing state, a state stored for a different tenant or client, an `id_token` whose `iss`, `nonce`, or `aud` does not match, and an authorize or token URL on another origin. The token request is a public client: it sends `code_verifier` and does not send a client secret.
+`startSignIn` creates an S256 PKCE verifier, `state`, and `nonce`, and stores them bound to that tenant, the router client id, and the issuer. The code exchange sends the router client id and no client secret. `refreshAccessToken` sends `client_id` equal to the access token `aud`.
 
 ### Orbit backend (NestJS guard)
 
@@ -508,7 +507,7 @@ OAuth and OIDC methods.
 
 - `getAuthorizationUrl(params: OAuthAuthorizeParams): string`
 - `exchangeCodeForToken(data: OAuthTokenRequest): Promise<OAuthTokenResponse>`
-- `refreshToken(refreshToken: string, clientId: string): Promise<OAuthTokenResponse>`
+- `refreshToken(refreshToken: string, accessToken: string): Promise<OAuthTokenResponse>` (`client_id` is the access token `aud`)
 - `getOidcConfiguration(): Promise<any>`
 - `redirectToAuthorization(params: OAuthAuthorizeParams): void`
 - `handleCallback(url: string, clientId: string, clientSecret?: string, redirectUri?: string): Promise<OAuthTokenResponse>`
@@ -568,6 +567,12 @@ MIT
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).
+
+### 2.0.0
+
+- Server `issueLoginTicket` sends `X-Zuth-Issuance-Key` only to the configured issuer. Boot fails closed outside development and test when `ZUTH_ISSUANCE_KEY` is missing.
+- Discover, redeem, start, and callback-client calls are removed. See [docs/ROUTER_MIGRATION.md](docs/ROUTER_MIGRATION.md) and [docs/ZUTH_MANAGER.md](docs/ZUTH_MANAGER.md).
+- Refresh sends `client_id` equal to the access token `aud`.
 
 ### 1.1.0
 

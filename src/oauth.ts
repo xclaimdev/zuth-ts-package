@@ -1,4 +1,5 @@
 import { ZuthClient } from './client';
+import { refreshGrantFields, singleFlightRefresh } from './internal/refresh-grant';
 import {
   OAuthAuthorizeParams,
   OAuthTokenRequest,
@@ -67,24 +68,23 @@ export class ZuthOAuth {
   }
 
   /**
-   * Refresh an access token using a refresh token
+   * Refresh an access token. `client_id` is the access token `aud` (Shield C-1).
+   * A second call with the same refresh token waits for the first request.
    * @param refreshToken Refresh token
-   * @param clientId Client ID
+   * @param accessToken Current access token. Its `aud` is the refresh `client_id`.
    * @returns New token response
    */
-  async refreshToken(refreshToken: string, clientId: string): Promise<OAuthTokenResponse> {
-    const response = await this.client.post<OAuthTokenResponse>('/oauth/token', {
-      grant_type: 'refresh_token',
-      refresh_token: refreshToken,
-      client_id: clientId,
+  async refreshToken(refreshToken: string, accessToken: string): Promise<OAuthTokenResponse> {
+    const fields = refreshGrantFields(refreshToken, accessToken);
+    return singleFlightRefresh(refreshToken, async () => {
+      const response = await this.client.post<OAuthTokenResponse>('/oauth/token', fields, {
+        maxRedirects: 0,
+      });
+      if (response.access_token) {
+        this.client.setAccessToken(response.access_token);
+      }
+      return response;
     });
-    
-    // Automatically set the new access token
-    if (response.access_token) {
-      this.client.setAccessToken(response.access_token);
-    }
-    
-    return response;
   }
 
   /**

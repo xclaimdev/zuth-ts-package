@@ -5,6 +5,7 @@ export default defineConfig({
     index: 'src/index.ts',
     'tenant/index': 'src/tenant/index.ts',
     'verify/index': 'src/verify/index.ts',
+    'router/index': 'src/router/index.ts',
   },
   format: ['cjs', 'esm'],
   dts: true,
